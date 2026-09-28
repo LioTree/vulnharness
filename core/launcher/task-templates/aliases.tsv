@@ -1,0 +1,7 @@
+# alias	canonical
+漏洞挖掘	hunt
+逻辑漏洞	logic
+文件操作漏洞	file-ops
+联网搜索历史漏洞	search-history
+动态复现	bounty-repro
+赏金复现	bounty-repro

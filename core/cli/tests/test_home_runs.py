@@ -1,0 +1,304 @@
+#!/usr/bin/env python3
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from cli.compose_gen import render_compose
+from cli.home import PI_FILES, Home, repo_root
+from cli.main import main
+from cli.run_store import (
+    display_name,
+    iter_runs,
+    project_name,
+    record_run,
+    resolve_run_ref,
+    target_id,
+)
+
+
+def write_pi(home: Path) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    for name in PI_FILES:
+        (home / name).write_text("{}\n")
+
+
+class HomeRunsTest(unittest.TestCase):
+    def test_target_id_stable_and_renames(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "kirki"
+            path.mkdir()
+            first = target_id(path)
+            self.assertTrue(first.startswith("kirki-"))
+            self.assertEqual(target_id(path), first)
+            self.assertEqual(target_id(path, name="kirki-606"), "kirki-606")
+            self.assertEqual(project_name("kirki", "20260919T010203Z"), "vh-kirki-20260919T010203Z")
+            self.assertEqual(display_name(path), "kirki")
+
+    def test_compose_layout(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home_root = Path(tmp) / "home"
+            target = Path(tmp) / "plugin"
+            target.mkdir()
+            (target / "readme.txt").write_text("x")
+            home = Home(home_root)
+            write_pi(home_root)
+            self.assertFalse(home.missing_pi_files())
+            ref = resolve_run_ref(home, target=target, run_id="r1", fresh=True)
+            self.assertEqual(ref.project, "vh-plugin-r1")
+            self.assertEqual(ref.run_dir, home.runs_root / ref.target_id / "r1")
+            text = render_compose(home, ref, task="{{hunt:logic}}")
+            self.assertIn(f"name: {ref.project}", text)
+            self.assertIn(f"container_name: {ref.project}", text)
+            self.assertIn("grok-oauth:172.20.0.1", text)
+            self.assertIn("target: /workspace/target", text)
+            self.assertIn("target: /workspace/artifacts", text)
+            self.assertIn("TASK=", text)
+            self.assertIn("hunt:logic", text)
+            self.assertNotIn("/workspace/wordpress", text)
+            record_run(home, ref)
+            again = resolve_run_ref(home, target=target, continue_last=True)
+            self.assertEqual(again.run_id, "r1")
+            self.assertEqual(again.project, ref.project)
+
+    def test_up_writes_config_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home_root = Path(tmp) / "home"
+            target = Path(tmp) / "acf"
+            target.mkdir()
+            write_pi(home_root)
+            rc = main(
+                [
+                    "up",
+                    "--home",
+                    str(home_root),
+                    "--target",
+                    str(target),
+                    "--run-id",
+                    "t1",
+                    "--task",
+                    "{{hunt:logic}}",
+                    "--no-start",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            cfg_path = home_root / "config.json"
+            self.assertTrue(cfg_path.is_file())
+            data = json.loads(cfg_path.read_text())
+            self.assertEqual(data["image"], "vulnharness-docker")
+            self.assertEqual(data["mounts"], [])
+            self.assertNotIn("skills", data)
+            cfg_path.write_text('{"image": "custom", "runtime": "sysbox-runc", "extra_hosts": [], "mounts": []}\n')
+            self.assertEqual(
+                main(
+                    [
+                        "up",
+                        "--home",
+                        str(home_root),
+                        "--target",
+                        str(target),
+                        "--no-start",
+                    ]
+                ),
+                0,
+            )
+            self.assertEqual(json.loads(cfg_path.read_text())["image"], "custom")
+            self.assertTrue((home_root / "engine").is_dir())
+            compose = next((home_root / "engine").iterdir()) / "docker-compose.yaml"
+            self.assertTrue(compose.is_file())
+            self.assertIn("source: " + str(target), compose.read_text())
+            self.assertNotIn("docker-compose.yaml", list(p.name for p in target.iterdir()))
+
+    def test_up_without_pi_files_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home_root = Path(tmp) / "home"
+            target = Path(tmp) / "plug"
+            target.mkdir()
+            with self.assertRaises(SystemExit) as cm:
+                main(["up", "--home", str(home_root), "--target", str(target), "--no-start"])
+            self.assertIn("missing", str(cm.exception))
+            self.assertIn("settings.json", str(cm.exception))
+            self.assertFalse((home_root / "config.json").exists())
+
+    def test_status_is_read_only(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home_root = Path(tmp) / "home"
+            target = Path(tmp) / "empty"
+            target.mkdir()
+            rc = main(["status", "--home", str(home_root), "--target", str(target)])
+            self.assertEqual(rc, 0)
+            self.assertFalse((home_root / "config.json").exists())
+
+    def test_extra_mount_ro_rw(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home_root = Path(tmp) / "home"
+            target = Path(tmp) / "plug"
+            wp = Path(tmp) / "wordpress"
+            scratch = Path(tmp) / "scratch"
+            target.mkdir()
+            wp.mkdir()
+            scratch.mkdir()
+            write_pi(home_root)
+            rc = main(
+                [
+                    "up",
+                    "--home",
+                    str(home_root),
+                    "--target",
+                    str(target),
+                    "--run-id",
+                    "m1",
+                    "--no-start",
+                    "--mount",
+                    f"{wp}:/workspace/wordpress",
+                    "--mount",
+                    f"{scratch}:/workspace/scratch:rw",
+                ]
+            )
+            self.assertEqual(rc, 0)
+            compose = next((home_root / "engine").iterdir()) / "docker-compose.yaml"
+            text = compose.read_text()
+            self.assertIn("target: /workspace/wordpress", text)
+            self.assertIn("target: /workspace/scratch", text)
+            wp_idx = text.index("/workspace/wordpress")
+            sc_idx = text.index("/workspace/scratch")
+            self.assertIn("read_only: true", text[wp_idx : wp_idx + 80])
+            self.assertIn("read_only: false", text[sc_idx : sc_idx + 80])
+
+    def test_run_id_resumes_existing_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home_root = Path(tmp) / "home"
+            target = Path(tmp) / "plug"
+            target.mkdir()
+            write_pi(home_root)
+            args = ["--home", str(home_root), "--target", str(target), "--no-start"]
+            self.assertEqual(main(["up", *args, "--run-id", "keep"]), 0)
+            self.assertEqual(main(["up", *args, "--fresh", "--run-id", "other"]), 0)
+            self.assertEqual(main(["up", *args, "--run-id", "keep"]), 0)
+            run_ids = sorted(p.name for p in (home_root / "runs").glob("*/*") if p.is_dir())
+            self.assertEqual(run_ids, ["keep", "other"])
+            index = Home(home_root).load_index()
+            tid = next(iter(index["targets"]))
+            self.assertEqual(index["targets"][tid]["last_run_id"], "keep")
+            self.assertIn("keep", index["runs"][tid])
+            self.assertIn("other", index["runs"][tid])
+
+    def test_task_does_not_open_new_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home_root = Path(tmp) / "home"
+            target = Path(tmp) / "plug"
+            target.mkdir()
+            write_pi(home_root)
+            args = ["--home", str(home_root), "--target", str(target), "--no-start"]
+            self.assertEqual(main(["up", *args, "--run-id", "a"]), 0)
+            self.assertEqual(main(["up", *args, "-t", "{{hunt:logic}}"]), 0)
+            run_ids = sorted(p.name for p in (home_root / "runs").glob("*/*") if p.is_dir())
+            self.assertEqual(run_ids, ["a"])
+            compose = next((home_root / "engine").iterdir()) / "docker-compose.yaml"
+            self.assertIn("hunt:logic", compose.read_text())
+
+    def test_run_id_is_per_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home_root = Path(tmp) / "home"
+            a = Path(tmp) / "plug-a"
+            b = Path(tmp) / "plug-b"
+            a.mkdir()
+            b.mkdir()
+            write_pi(home_root)
+            self.assertEqual(
+                main(["up", "--home", str(home_root), "--target", str(a), "--run-id", "keep", "--no-start"]),
+                0,
+            )
+            self.assertEqual(
+                main(["up", "--home", str(home_root), "--target", str(b), "--run-id", "keep", "--no-start"]),
+                0,
+            )
+            index = Home(home_root).load_index()
+            self.assertEqual(len(index["runs"]), 2)
+            for tid, bucket in index["runs"].items():
+                self.assertIn("keep", bucket)
+                self.assertEqual(bucket["keep"]["target_id"], tid)
+
+    def test_status_shows_not_running(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home_root = Path(tmp) / "home"
+            target = Path(tmp) / "plug"
+            target.mkdir()
+            write_pi(home_root)
+            self.assertEqual(
+                main(["up", "--home", str(home_root), "--target", str(target), "--run-id", "s1", "--no-start"]),
+                0,
+            )
+            from io import StringIO
+            import sys
+
+            buf = StringIO()
+            old = sys.stdout
+            sys.stdout = buf
+            try:
+                rc = main(["status", "--home", str(home_root), "--target", str(target)])
+            finally:
+                sys.stdout = old
+            self.assertEqual(rc, 0)
+            self.assertIn("(not running)", buf.getvalue())
+
+    def test_ls_lists_runs_for_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home_root = Path(tmp) / "home"
+            a = Path(tmp) / "plug-a"
+            b = Path(tmp) / "plug-b"
+            a.mkdir()
+            b.mkdir()
+            write_pi(home_root)
+            self.assertEqual(
+                main(["up", "--home", str(home_root), "--target", str(a), "--run-id", "one", "--no-start"]),
+                0,
+            )
+            self.assertEqual(
+                main(["up", "--home", str(home_root), "--target", str(a), "--fresh", "--run-id", "two", "--no-start"]),
+                0,
+            )
+            self.assertEqual(
+                main(["up", "--home", str(home_root), "--target", str(b), "--run-id", "other", "--no-start"]),
+                0,
+            )
+            from io import StringIO
+            import sys
+
+            buf = StringIO()
+            old = sys.stdout
+            sys.stdout = buf
+            try:
+                rc = main(["ls", "--home", str(home_root), "--target", str(a)])
+            finally:
+                sys.stdout = old
+            self.assertEqual(rc, 0)
+            out = buf.getvalue()
+            self.assertIn("one", out)
+            self.assertIn("two", out)
+            self.assertNotIn("other", out)
+            ids = [rec["run_id"] for rec in iter_runs(Home(home_root), target_id(a))]
+            self.assertEqual(set(ids), {"one", "two"})
+
+    def test_up_writes_skills_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home_root = Path(tmp) / "home"
+            target = Path(tmp) / "plug"
+            target.mkdir()
+            write_pi(home_root)
+            self.assertEqual(
+                main(["up", "--home", str(home_root), "--target", str(target), "--run-id", "lock1", "--no-start"]),
+                0,
+            )
+            lock = next((home_root / "runs").glob("*/lock1/skills.lock.json"))
+            data = json.loads(lock.read_text())
+            ids = {item["id"] for item in data["skills"]}
+            self.assertTrue(ids)
+            self.assertTrue(any(item["id"].startswith("runtime/") for item in data["skills"]))
+            self.assertTrue((repo_root() / "skills").is_dir())
+
+
+if __name__ == "__main__":
+    unittest.main()

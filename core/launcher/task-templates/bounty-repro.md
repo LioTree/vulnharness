@@ -1,0 +1,1 @@
+你当前处在sysbox环境中。查看/workspace/artifacts/中的成果，看看其中哪些能够获得赏金。如果从来没有动态复现，则使用Docker进行复现，启动的wordpress实例应该对外暴露80端口。如果已有动态复现的Dockerfile，则将其启动并给出复现的指引。

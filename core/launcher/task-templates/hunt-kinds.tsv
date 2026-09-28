@@ -1,0 +1,4 @@
+# kind	phrase
+logic	逻辑漏洞
+file-ops	文件操作漏洞
+sqli	SQL 注入漏洞
