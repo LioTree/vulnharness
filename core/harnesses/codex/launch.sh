@@ -13,6 +13,10 @@ if [ -n "${VULNHARNESS_PROMPT_FILE:-}" ] && [ -f "$VULNHARNESS_PROMPT_FILE" ]; t
 fi
 
 mkdir -p "$CODEX_HOME" "$VULNHARNESS_RUNTIME_DIR"
+if [ -z "${OPENAI_API_KEY:-}" ] && [ -f "$CODEX_HOME/auth.json" ]; then
+    OPENAI_API_KEY="$(python3 -c 'import json; print(json.load(open("/root/.codex/auth.json")).get("OPENAI_API_KEY") or "")')"
+    export OPENAI_API_KEY
+fi
 if [ ! -e "$CODEX_HOME/state/session_index.jsonl" ]; then
     : > "$CODEX_HOME/state/session_index.jsonl"
 fi
@@ -38,8 +42,8 @@ if [ -n "$task" ]; then
     prompt_file="$VULNHARNESS_RUNTIME_DIR/initial-prompt.md"
     printf '%s\n' "$task" > "$prompt_file"
     {
-        printf '#!/usr/bin/env bash\nset -euo pipefail\nexport CODEX_HOME=%q\ncd %q\nexec %q exec --skip-git-repo-check' \
-            "$CODEX_HOME" "$WORKSPACE_ROOT" "${args[0]}"
+        printf '#!/usr/bin/env bash\nset -euo pipefail\nexport CODEX_HOME=%q\nexport OPENAI_API_KEY=%q\ncd %q\nexec %q exec --skip-git-repo-check' \
+            "$CODEX_HOME" "${OPENAI_API_KEY:-}" "$WORKSPACE_ROOT" "${args[0]}"
         for arg in "${args[@]:1}"; do
             printf ' %q' "$arg"
         done

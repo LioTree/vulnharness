@@ -9,6 +9,7 @@ export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-/root/.config}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-/root/.local/share}"
 export XDG_STATE_HOME="${XDG_STATE_HOME:-/root/.local/state}"
 export XDG_CACHE_HOME="${XDG_CACHE_HOME:-/root/.cache}"
+export OPENCODE_DISABLE_AUTOUPDATE=1
 
 task=""
 if [ -n "${VULNHARNESS_PROMPT_FILE:-}" ] && [ -f "$VULNHARNESS_PROMPT_FILE" ]; then
@@ -33,6 +34,7 @@ command_file="$VULNHARNESS_RUNTIME_DIR/command.sh"
     printf 'export XDG_DATA_HOME=%q\n' "$XDG_DATA_HOME"
     printf 'export XDG_STATE_HOME=%q\n' "$XDG_STATE_HOME"
     printf 'export XDG_CACHE_HOME=%q\n' "$XDG_CACHE_HOME"
+    printf 'export OPENCODE_DISABLE_AUTOUPDATE=1\n'
     printf 'cd %q\n' "$WORKSPACE_ROOT"
     if [ -n "$task" ]; then
         printf 'exec opencode run --pure --auto --dir %q' "$WORKSPACE_ROOT"
