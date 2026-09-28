@@ -1,0 +1,25 @@
+.DS_Store
+
+# editors
+.vscode/
+
+# python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# node
+node_modules/
+
+# venvs
+venv/
+.venv/
+env/
+.ENV/
+ENV/
+
+.claude/
+.gemini/
+.obsidian/
+
+/workspace/
