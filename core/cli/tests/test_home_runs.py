@@ -143,10 +143,8 @@ class HomeRunsTest(unittest.TestCase):
             )
             self.assertEqual(json.loads(cfg_path.read_text())["harnesses"]["pi"], "custom:1")
             self.assertTrue((home_root / "engine").is_dir())
-            compose = next((home_root / "engine").iterdir()) / "docker-compose.yaml"
-            self.assertTrue(compose.is_file())
-            self.assertIn("custom:1", compose.read_text())
-            self.assertIn("source: " + str(target), compose.read_text())
+            texts = [p.read_text() for p in (home_root / "engine").glob("*/docker-compose.yaml")]
+            self.assertTrue(any("custom:1" in text and "source: " + str(target) in text for text in texts))
             self.assertNotIn("docker-compose.yaml", list(p.name for p in target.iterdir()))
 
     def test_profile_uses_image_id_not_short_name(self) -> None:
@@ -249,7 +247,7 @@ class HomeRunsTest(unittest.TestCase):
             self.assertEqual(main(["up", *args, "--run-id", "keep"]), 0)
             self.assertEqual(main(["up", *args, "--fresh", "--run-id", "other"]), 0)
             self.assertEqual(main(["up", *args, "--run-id", "keep"]), 0)
-            run_ids = sorted(p.name for p in (home_root / "runs").glob("*/*") if p.is_dir())
+            run_ids = sorted(p.name for p in (home_root / "runs").glob("*/tasks/*/runs/*") if p.is_dir())
             self.assertEqual(run_ids, ["keep", "other"])
             index = Home(home_root).load_index()
             tid = next(iter(index["targets"]))
@@ -264,12 +262,14 @@ class HomeRunsTest(unittest.TestCase):
             target.mkdir()
             write_profile(home_root)
             args = ["--home", str(home_root), "--target", str(target), "--no-start"]
-            self.assertEqual(main(["up", *args, "--run-id", "a"]), 0)
+            self.assertEqual(main(["up", *args, "--run-id", "a", "-t", "{{hunt:logic}}"]), 0)
             self.assertEqual(main(["up", *args, "-t", "{{hunt:logic}}"]), 0)
-            run_ids = sorted(p.name for p in (home_root / "runs").glob("*/*") if p.is_dir())
+            run_ids = sorted(p.name for p in (home_root / "runs").glob("*/tasks/*/runs/*") if p.is_dir())
             self.assertEqual(run_ids, ["a"])
-            engine = next((home_root / "engine").iterdir())
-            self.assertIn("{{hunt:logic}}", (engine / "prompt.md").read_text())
+            self.assertEqual(main(["up", *args, "-t", "another prompt"]), 0)
+            run_ids = sorted(p.name for p in (home_root / "runs").glob("*/tasks/*/runs/*") if p.is_dir())
+            self.assertEqual(len(run_ids), 2)
+            self.assertIn("a", run_ids)
 
     def test_run_id_is_per_target(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -379,7 +379,7 @@ class HomeRunsTest(unittest.TestCase):
                 main(["up", "--home", str(home_root), "--target", str(target), "--run-id", "lock1", "--no-start"]),
                 0,
             )
-            lock = next((home_root / "runs").glob("*/lock1/skills.lock.json"))
+            lock = next((home_root / "runs").glob("**/lock1/skills.lock.json"))
             data = json.loads(lock.read_text())
             ids = {item["id"] for item in data["skills"]}
             self.assertIn("runtime/demo", ids)

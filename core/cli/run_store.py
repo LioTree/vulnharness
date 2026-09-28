@@ -74,6 +74,10 @@ def default_run_dir(home: Home, tid: str, run_id: str) -> Path:
     return home.runs_root / tid / run_id
 
 
+def condition_run_dir(home: Home, tid: str, condition: str, run_id: str) -> Path:
+    return home.runs_root / tid / "tasks" / condition / "runs" / run_id
+
+
 def engine_dir_for(home: Home, project: str) -> Path:
     return home.engine_root / project
 
@@ -96,6 +100,8 @@ def record_run(
     thinking: str | None = None,
     harness: str | None = None,
     image: str | None = None,
+    condition: str | None = None,
+    prompt: str | None = None,
 ) -> None:
     index = home.load_index()
     index["targets"][ref.target_id] = {
@@ -127,6 +133,10 @@ def record_run(
         rec["harness"] = harness
     if image:
         rec["image"] = image
+    if condition:
+        rec["condition"] = condition
+    if prompt:
+        rec["prompt"] = prompt
     bucket = index["runs"].setdefault(ref.target_id, {})
     if not isinstance(bucket, dict):
         bucket = {}
@@ -152,6 +162,10 @@ def record_run(
         meta["harness"] = harness
     if image:
         meta["image"] = image
+    if condition:
+        meta["condition"] = condition
+    if prompt:
+        meta["prompt"] = prompt
     ref.engine_dir.mkdir(parents=True, exist_ok=True)
     (ref.engine_dir / "run.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
@@ -233,6 +247,7 @@ def resolve_run_ref(
     run_dir: Path | None = None,
     fresh: bool = False,
     continue_last: bool = False,
+    condition_id: str | None = None,
 ) -> RunRef:
     target = target.resolve()
     if not target.is_dir():
@@ -267,7 +282,10 @@ def resolve_run_ref(
 
     rid = new_run_id(run_id)
     project = project_name(label, rid)
-    dest = default_run_dir(home, tid, rid)
+    if condition_id:
+        dest = condition_run_dir(home, tid, condition_id, rid)
+    else:
+        dest = default_run_dir(home, tid, rid)
     dest.mkdir(parents=True, exist_ok=True)
     return RunRef(
         target=target,

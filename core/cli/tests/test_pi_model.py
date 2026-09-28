@@ -106,10 +106,9 @@ class ModelPassThroughTest(unittest.TestCase):
                 main(["up", *args, "--run-id", "keep", "--model", "grok-oauth/grok-4.6"]),
                 0,
             )
-            self.assertEqual(main(["up", *args, "--run-id", "keep", "-t", "{{hunt:logic}}"]), 0)
-            engine = next((home_root / "engine").iterdir())
-            self.assertIn("VULNHARNESS_MODEL=grok-oauth/grok-4.6", (engine / "docker-compose.yaml").read_text())
-            self.assertIn("{{hunt:logic}}", (engine / "prompt.md").read_text())
+            self.assertEqual(main(["up", *args, "--run-id", "keep"]), 0)
+            compose = next((home_root / "engine").glob("*/docker-compose.yaml")).read_text()
+            self.assertIn("VULNHARNESS_MODEL=grok-oauth/grok-4.6", compose)
 
     def test_effort_rejected_when_harness_has_none(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -221,6 +221,7 @@ def write_compose(
     files: tuple[HarnessFile, ...] | list[HarnessFile] = (),
     task: str | None = None,
     mounts: list[ExtraMount] | None = None,
+    config: dict | None = None,
     model: str | None = None,
     effort: str | None = None,
 ) -> Path:
@@ -244,6 +245,7 @@ def write_compose(
         task=task,
         prompt_file=prompt_file,
         mounts=mounts,
+        config=config,
         model=model,
         effort=effort,
     )

@@ -7,10 +7,19 @@ Never down grok-oauth unless --include-grok-oauth.
 from __future__ import annotations
 
 import argparse
+import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+from cli.condition import (
+    condition_bodies,
+    condition_id,
+    read_condition,
+    skill_records,
+    write_condition,
+)
 from cli.compose_gen import (
     ExtraMount,
     mount_from_record,
@@ -30,6 +39,7 @@ from cli.run_store import (
     run_ref_from_record,
     target_id,
 )
+from cli.save import save_catalog
 from cli.skills_lock import discover_skills, write_skills_lock
 
 GROK_OAUTH_NAMES = frozenset({"grok-oauth", "vulnharness-grok-oauth"})
@@ -126,7 +136,12 @@ def resolve_run_id(args: argparse.Namespace) -> str | None:
 
 
 def extra_mounts_for_up(home: Home, args: argparse.Namespace, ref: RunRef) -> list[ExtraMount]:
-    cfg = mounts_from_config(home)
+    project = project_file(home, ref.target_id)
+    if project.is_file():
+        data = json.loads(project.read_text(encoding="utf-8"))
+        cfg = [mount_from_record(item) for item in (data.get("mounts") or [])]
+    else:
+        cfg = mounts_from_config(home)
     cli = [parse_mount(spec) for spec in (getattr(args, "mount", None) or [])]
     if cli:
         extras = cli
@@ -136,7 +151,9 @@ def extra_mounts_for_up(home: Home, args: argparse.Namespace, ref: RunRef) -> li
     return cfg + extras
 
 
-def resolve_up_ref(home: Home, args: argparse.Namespace) -> RunRef:
+def resolve_up_ref(
+    home: Home, args: argparse.Namespace, *, condition: str | None = None
+) -> RunRef:
     target = target_from_args(args)
     run_dir = Path(args.run_dir).resolve() if args.run_dir else None
     fresh = bool(args.fresh)
@@ -152,7 +169,12 @@ def resolve_up_ref(home: Home, args: argparse.Namespace) -> RunRef:
         )
     if fresh:
         return resolve_run_ref(
-            home, target=target, name=args.name, run_id=run_id, fresh=True
+            home,
+            target=target,
+            name=args.name,
+            run_id=run_id,
+            fresh=True,
+            condition_id=condition,
         )
     if run_id:
         prev = run_by_id(home, tid, run_id)
@@ -160,13 +182,28 @@ def resolve_up_ref(home: Home, args: argparse.Namespace) -> RunRef:
             explicit = Path(args.target).resolve() if args.target else None
             return run_ref_from_record(home, prev, target=explicit)
         return resolve_run_ref(
-            home, target=target, name=args.name, run_id=run_id, fresh=True
+            home,
+            target=target,
+            name=args.name,
+            run_id=run_id,
+            fresh=True,
+            condition_id=condition,
+        )
+    if condition:
+        for rec in iter_runs(home, tid):
+            if rec.get("condition") == condition:
+                explicit = Path(args.target).resolve() if args.target else None
+                return run_ref_from_record(home, rec, target=explicit)
+        return resolve_run_ref(
+            home, target=target, name=args.name, fresh=True, condition_id=condition
         )
     if last_run(home, tid):
         return resolve_run_ref(
             home, target=target, name=args.name, continue_last=True
         )
-    return resolve_run_ref(home, target=target, name=args.name, fresh=True)
+    return resolve_run_ref(
+        home, target=target, name=args.name, fresh=True, condition_id=condition
+    )
 
 
 def resolve_existing_ref(home: Home, args: argparse.Namespace) -> RunRef:
@@ -196,27 +233,90 @@ def resolve_existing_ref(home: Home, args: argparse.Namespace) -> RunRef:
     )
 
 
+def project_file(home: Home, tid: str) -> Path:
+    return home.runs_root / tid / "project.json"
+
+
+def load_or_freeze_project(home: Home, tid: str, cfg: dict, mounts: list[dict]) -> dict:
+    path = project_file(home, tid)
+    if path.is_file():
+        data = json.loads(path.read_text(encoding="utf-8"))
+        known = {json.dumps(item, sort_keys=True) for item in data.get("mounts") or []}
+        added = [item for item in mounts if json.dumps(item, sort_keys=True) not in known]
+        if added:
+            data.setdefault("mounts", []).extend(added)
+            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        return data
+    data = {
+        "runtime": cfg.get("runtime"),
+        "extra_hosts": list(cfg.get("extra_hosts") or []),
+        "mounts": mounts,
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return data
+
+
+def prompt_from_args(args: argparse.Namespace, prev: dict) -> str:
+    if getattr(args, "prompt_file", None) and getattr(args, "task", None):
+        raise SystemExit("error: pass --prompt-file or --task, not both")
+    if getattr(args, "prompt_file", None):
+        return Path(args.prompt_file).read_text(encoding="utf-8")
+    if args.task:
+        return args.task
+    return str(prev.get("prompt") or "")
+
+
+def run_fetch(script: Path, target: Path) -> None:
+    script = script.expanduser().resolve()
+    if not script.is_file():
+        raise SystemExit(f"error: --fetch script not found: {script}")
+    try:
+        script.relative_to(target.resolve())
+    except ValueError:
+        pass
+    else:
+        raise SystemExit("error: --fetch script must live outside the source directory")
+    proc = subprocess.run(["sh", str(script)], cwd=target)
+    return proc.returncode
+
+
+def image_digest(image: str) -> str:
+    proc = subprocess.run(
+        ["docker", "image", "inspect", "--format", "{{.Id}}", image],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        return ""
+    return proc.stdout.strip()
+
+
 def cmd_up(args: argparse.Namespace) -> int:
     home = home_from_args(args)
     if home.ensure_for_up():
         print(f"[ok] wrote {home.config_path}", file=sys.stderr)
-    ref = resolve_up_ref(home, args)
-    running = run_container_names(ref)
-    if running:
-        print(f"[ok] already up {ref.project} ({', '.join(running)})", file=sys.stderr)
-        print(f"[ok] run {ref.run_dir}", file=sys.stderr)
-        print(f"[ok] exec: vulnharness exec --target {ref.target}", file=sys.stderr)
-        return 0
-    prev = run_by_id(home, ref.target_id, ref.run_id) or {}
+    target = target_from_args(args)
+    tid = target_id(target, args.name)
+    cfg = home.load_config()
+    frozen = load_or_freeze_project(
+        home, tid, cfg, [m.as_record() for m in mounts_from_config(home, cfg)]
+    )
+    cfg = {
+        **cfg,
+        "runtime": frozen.get("runtime", cfg.get("runtime")),
+        "extra_hosts": frozen.get("extra_hosts", cfg.get("extra_hosts")),
+        "mounts": frozen.get("mounts", cfg.get("mounts")),
+    }
+    prev = {} if args.fresh else (last_run(home, tid) or {})
     harness = home.resolve_harness_name(
         getattr(args, "harness", None),
         previous=str(prev.get("harness") or "") or None,
     )
-    cfg = home.load_config()
     image = home.harnesses(cfg)[harness]
     manifest = read_manifest(image)
-    model = (args.model or "").strip() or str(prev.get("model") or "").strip() or None
-    effort = resolve_effort(args, prev)
+    model = (args.model or "").strip() or str(prev.get("model") or "").strip()
+    effort = resolve_effort(args, prev) or ""
     if effort and not manifest.effort:
         raise SystemExit(f"error: harness {harness} does not accept --effort")
     require_secrets(home, manifest.id, manifest.requires)
@@ -226,9 +326,44 @@ def cmd_up(args: argparse.Namespace) -> int:
             f"error: skills directory not found: {skills}\n"
             'Set "skills" in config.json to the skills checkout.'
         )
-    task = (args.task or "").strip() or None
+    prompt = prompt_from_args(args, prev)
+    skill_text, skill_digest = skill_records(skills)
+    bodies = condition_bodies(
+        image=image,
+        model=model,
+        effort=effort,
+        prompt=prompt,
+        skills=skill_text,
+    )
+    cond = condition_id(bodies)
+    fetch = getattr(args, "fetch", None)
+    if fetch:
+        code = run_fetch(Path(fetch), target)
+        if code:
+            return code
+    ref = resolve_up_ref(home, args, condition=cond)
+    running = run_container_names(ref)
+    if running:
+        print(f"[ok] already up {ref.project} ({', '.join(running)})", file=sys.stderr)
+        print(f"[ok] run {ref.run_dir}", file=sys.stderr)
+        print(f"[ok] exec: vulnharness exec --target {ref.target}", file=sys.stderr)
+        return 0
+    task_dir = ref.run_dir.parent.parent
+    if (task_dir / "image").is_file():
+        if read_condition(task_dir) != bodies:
+            raise SystemExit(f"error: {task_dir} condition files do not match this run")
+    else:
+        write_condition(task_dir, bodies)
+    if fetch:
+        shutil.copyfile(Path(fetch).expanduser().resolve(), ref.run_dir / "fetch.sh")
+    digest = image_digest(image)
+    if digest:
+        (ref.run_dir / "image.digest").write_text(digest + "\n", encoding="utf-8")
+    if skill_digest:
+        (ref.run_dir / "skills.digest").write_text(skill_digest, encoding="utf-8")
+    task = prompt.strip() or None
     extras = extra_mounts_for_up(home, args, ref)
-    cfg_n = len(mounts_from_config(home))
+    cfg_n = len(mounts_from_config(home, cfg))
     write_compose(
         home,
         ref,
@@ -238,17 +373,20 @@ def cmd_up(args: argparse.Namespace) -> int:
         files=manifest.files,
         task=task,
         mounts=extras,
-        model=model,
-        effort=effort,
+        config=cfg,
+        model=model or None,
+        effort=effort or None,
     )
     record_run(
         home,
         ref,
         extra_mounts=[m.as_record() for m in extras[cfg_n:]],
-        model=model,
-        effort=effort,
+        model=model or None,
+        effort=effort or None,
         harness=harness,
         image=image,
+        condition=cond,
+        prompt=prompt or None,
     )
     write_skills_lock(
         ref.run_dir / "skills.lock.json",
@@ -286,6 +424,28 @@ def cmd_exec(args: argparse.Namespace) -> int:
     flags = exec_tty_flags(no_tty=args.no_tty)
     proc = compose_run(ref, "exec", *flags, args.service, *command, check=False)
     return proc.returncode
+
+
+def cmd_save(args: argparse.Namespace) -> int:
+    home = home_from_args(args)
+    ref = resolve_existing_ref(home, args)
+    readme = Path(args.readme).expanduser().resolve() if args.readme else None
+    if readme is not None and not readme.is_file():
+        raise SystemExit(f"error: --readme not found: {readme}")
+    prev = run_by_id(home, ref.target_id, ref.run_id) or {}
+    condition_dir = ref.run_dir.parent.parent
+    if not (condition_dir / "image").is_file():
+        recorded = prev.get("condition")
+        if recorded:
+            condition_dir = home.runs_root / ref.target_id / "tasks" / str(recorded)
+    catalog = save_catalog(
+        ref,
+        Path(args.vuln_dir),
+        readme=readme,
+        condition_dir=condition_dir,
+    )
+    print(f"[ok] saved {catalog}")
+    return 0
 
 
 def cmd_ls(args: argparse.Namespace) -> int:
@@ -375,7 +535,9 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="harness name from config.json harnesses (default: the only one, or default_harness)",
     )
-    up.add_argument("--fresh", action="store_true", help="start a new run")
+    up.add_argument("--fresh", "--new", action="store_true", help="start another session of this condition")
+    up.add_argument("--fetch", default=None, help="host script that fills the source directory before start")
+    up.add_argument("--prompt-file", default=None, help="first prompt file; stored as prompt.md")
     up.add_argument(
         "--run-id",
         dest="run_id",
@@ -422,9 +584,24 @@ def build_parser() -> argparse.ArgumentParser:
     down.add_argument("--run-id", dest="run_id", default=None, help="run id to down")
     down.set_defaults(func=cmd_down)
 
+    save = sub.add_parser("save", help="copy the current condition into a catalog directory")
+    add_common_opts(save)
+    save.add_argument("vuln_dir")
+    save.add_argument("--readme", default=None, help="required when the vulnerability directory is new")
+    save.add_argument("--run-id", dest="run_id", default=None)
+    save.set_defaults(func=cmd_save)
+
+    attach = sub.add_parser("attach", help="attach to this run (default: tmux attach -t vulnharness)")
+    add_common_opts(attach)
+    attach.add_argument("--run-id", dest="run_id", default=None)
+    attach.add_argument("--no-tty", action="store_true")
+    attach.add_argument("--service", default=DEFAULT_SERVICE)
+    attach.add_argument("command", nargs=argparse.REMAINDER)
+    attach.set_defaults(func=cmd_exec)
+
     ex = sub.add_parser(
         "exec",
-        help="compose exec this run (default: tmux attach -t vulnharness)",
+        help="alias for attach",
     )
     add_common_opts(ex)
     ex.add_argument("--run-id", dest="run_id", default=None, help="run id to exec")
