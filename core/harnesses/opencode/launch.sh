@@ -20,11 +20,10 @@ mkdir -p "$VULNHARNESS_RUNTIME_DIR" "$XDG_CACHE_HOME"
 
 model_args=()
 if [ -n "${VULNHARNESS_MODEL:-}" ]; then
-    model="${VULNHARNESS_MODEL}"
-    if [ -n "${VULNHARNESS_EFFORT:-}" ]; then
-        model="${model}#${VULNHARNESS_EFFORT}"
-    fi
-    model_args=(--model "$model")
+    model_args=(--model "$VULNHARNESS_MODEL")
+fi
+if [ -n "${VULNHARNESS_EFFORT:-}" ]; then
+    model_args+=(--variant "$VULNHARNESS_EFFORT")
 fi
 
 command_file="$VULNHARNESS_RUNTIME_DIR/command.sh"
