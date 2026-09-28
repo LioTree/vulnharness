@@ -6,22 +6,37 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from cli.home import PI_FILES
+from cli.harness import HarnessFile, HarnessManifest
 from cli.main import is_grok_oauth_name, main
 
+PI_MANIFEST = HarnessManifest(
+    id="pi",
+    files=(
+        HarnessFile("auth.json", "/root/.pi/agent/auth.json"),
+        HarnessFile("models.json", "/root/.pi/agent/models.json"),
+    ),
+    effort=True,
+)
 
-def write_pi(home: Path) -> None:
-    home.mkdir(parents=True, exist_ok=True)
-    for name in PI_FILES:
-        (home / name).write_text("{}\n")
+
+def write_profile(home: Path) -> None:
+    profile = home / "profiles" / "pi"
+    profile.mkdir(parents=True, exist_ok=True)
+    for name in PI_MANIFEST.requires:
+        (profile / name).write_text("{}\n")
 
 
 def _init_up(home: Path, target: Path, *extra: str) -> int:
-    write_pi(home)
+    write_profile(home)
     return main(["up", "--home", str(home), "--target", str(target), "--no-start", *extra])
 
 
 class CliMainTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._manifest = patch("cli.main.read_manifest", return_value=PI_MANIFEST)
+        self._manifest.start()
+        self.addCleanup(self._manifest.stop)
+
     def test_exec_default_tmux_and_custom(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
@@ -86,13 +101,13 @@ class CliMainTest(unittest.TestCase):
             self.assertEqual(len(engine), 1)
             self.assertTrue((engine[0] / "docker-compose.yaml").is_file())
 
-    def test_down_without_pi_files(self) -> None:
+    def test_down_without_credentials(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp) / "home"
             target = Path(tmp) / "plug"
             target.mkdir()
             self.assertEqual(_init_up(home, target, "--run-id", "t1"), 0)
-            (home / "auth.json").unlink()
+            (home / "profiles" / "pi" / "auth.json").unlink()
 
             class Fake:
                 returncode = 0

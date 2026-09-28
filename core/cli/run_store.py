@@ -92,7 +92,10 @@ def record_run(
     *,
     extra_mounts: list[dict[str, Any]] | None = None,
     model: str | None = None,
+    effort: str | None = None,
     thinking: str | None = None,
+    harness: str | None = None,
+    image: str | None = None,
 ) -> None:
     index = home.load_index()
     index["targets"][ref.target_id] = {
@@ -116,8 +119,14 @@ def record_run(
         rec["extra_mounts"] = extra_mounts
     if model:
         rec["model"] = model
+    if effort:
+        rec["effort"] = effort
     if thinking:
         rec["thinking"] = thinking
+    if harness:
+        rec["harness"] = harness
+    if image:
+        rec["image"] = image
     bucket = index["runs"].setdefault(ref.target_id, {})
     if not isinstance(bucket, dict):
         bucket = {}
@@ -135,8 +144,14 @@ def record_run(
         meta["extra_mounts"] = extra_mounts
     if model:
         meta["model"] = model
+    if effort:
+        meta["effort"] = effort
     if thinking:
         meta["thinking"] = thinking
+    if harness:
+        meta["harness"] = harness
+    if image:
+        meta["image"] = image
     ref.engine_dir.mkdir(parents=True, exist_ok=True)
     (ref.engine_dir / "run.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 

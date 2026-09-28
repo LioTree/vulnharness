@@ -1,0 +1,15 @@
+{
+  "id": "codex",
+  "version": "0.144.1",
+  "effort": true,
+  "skills_container": "/root/.codex/skills",
+  "files": [
+    {"name": "auth.json", "path": "/root/.codex/auth.json"},
+    {"name": "config.toml", "path": "/root/.codex/config.toml"}
+  ],
+  "traces": [
+    {"name": "codex-sessions", "path": "/root/.codex/sessions"},
+    {"name": "codex-archived-sessions", "path": "/root/.codex/archived_sessions"},
+    {"name": "codex-state", "path": "/root/.codex/state"}
+  ]
+}

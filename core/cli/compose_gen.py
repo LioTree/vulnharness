@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from cli.harness import HarnessFile
 from cli.home import Home
 from cli.run_store import RunRef
 
@@ -73,6 +74,22 @@ def mounts_from_config(home: Home, config: dict[str, Any] | None = None) -> list
     return out
 
 
+RESERVED_EXACT = {
+    "/workspace/target",
+    "/workspace/artifacts",
+    "/var/lib/vulnharness/trajectory",
+    "/run/vulnharness/secrets",
+    "/run/vulnharness/prompt.md",
+    "/root/.agents/skills",
+}
+RESERVED_PREFIXES = ("/run/vulnharness", "/var/lib/vulnharness", "/root/.agents")
+
+
+def assert_mount_allowed(target: str) -> None:
+    if target in RESERVED_EXACT or target.startswith(RESERVED_PREFIXES):
+        raise ValueError(f"mount target is reserved: {target}")
+
+
 def _yaml_str(value: str) -> str:
     if value == "":
         return '""'
@@ -108,20 +125,25 @@ def render_compose(
     home: Home,
     ref: RunRef,
     *,
+    image: str,
+    profile: Path,
+    skills: Path,
+    files: tuple[HarnessFile, ...] | list[HarnessFile] = (),
     task: str | None = None,
+    prompt_file: Path | None = None,
     mounts: list[ExtraMount] | None = None,
     config: dict[str, Any] | None = None,
-    settings_path: Path | None = None,
-    pi_model: str | None = None,
-    pi_thinking: str | None = None,
+    model: str | None = None,
+    effort: str | None = None,
 ) -> str:
     cfg = config or home.load_config()
-    image = str(cfg.get("image") or "vulnharness-docker")
     runtime = str(cfg.get("runtime") or "sysbox-runc")
     hosts = [str(h) for h in (cfg.get("extra_hosts") or [])]
-    skills = home.skills_dir(cfg)
     extra = mounts if mounts is not None else mounts_from_config(home, cfg)
-    settings = settings_path or home.pi_path("settings.json")
+    for mount in extra:
+        assert_mount_allowed(mount.target)
+    for item in files:
+        assert_mount_allowed(item.path)
 
     lines = [
         f"name: {ref.project}\n",
@@ -135,35 +157,56 @@ def render_compose(
         lines.append("        extra_hosts:\n")
         for host in hosts:
             lines.append(f"            - {_yaml_str(host)}\n")
-    env: list[tuple[str, str]] = []
-    if task:
-        env.append(("TASK", task))
-    if pi_model:
-        env.append(("VULNHARNESS_PI_MODEL", pi_model))
-    if pi_thinking:
-        env.append(("VULNHARNESS_PI_THINKING", pi_thinking))
-    if env:
-        lines.append("        environment:\n")
-        for key, value in env:
-            lines.append(f"            - {key}={_yaml_str(value)}\n")
+    env: list[tuple[str, str]] = [("VULNHARNESS_TMUX_SESSION", "vulnharness")]
+    if model:
+        env.append(("VULNHARNESS_MODEL", model))
+    if effort:
+        env.append(("VULNHARNESS_EFFORT", effort))
+    if prompt_file is not None:
+        env.append(("VULNHARNESS_PROMPT_FILE", "/run/vulnharness/prompt.md"))
+    lines.append("        environment:\n")
+    for key, value in env:
+        lines.append(f"            - {key}={_yaml_str(value)}\n")
     lines.append("        volumes:\n")
-    lines.append(_bind(settings, "/root/.pi/agent/settings.json", read_only=True, create_host_path=False))
-    for name, dest in (
-        ("models.json", "/root/.pi/agent/models.json"),
-        ("auth.json", "/root/.pi/agent/auth.json"),
-        ("web-search.json", "/root/.pi/web-search.json"),
-    ):
+    lines.append(
+        _bind(profile, "/run/vulnharness/secrets", read_only=False, create_host_path=False)
+    )
+    for item in files:
         lines.append(
-            _bind(home.pi_path(name), dest, read_only=True, create_host_path=False)
+            _bind(profile / item.name, item.path, read_only=False, create_host_path=False)
         )
-    lines.append(_bind(skills, "/root/.pi/agent/skills", read_only=True, create_host_path=False))
+    lines.append(
+        _bind(skills, "/root/.agents/skills", read_only=True, create_host_path=False)
+    )
+    if prompt_file is not None:
+        lines.append(
+            _bind(
+                prompt_file,
+                "/run/vulnharness/prompt.md",
+                read_only=True,
+                create_host_path=False,
+            )
+        )
     for mount in extra:
         lines.append(
             _bind(mount.source, mount.target, read_only=mount.read_only, create_host_path=False)
         )
     lines.append(_bind(ref.target, "/workspace/target", read_only=True, create_host_path=False))
     lines.append(
-        _bind(ref.run_dir, "/workspace/artifacts", read_only=False, create_host_path=True)
+        _bind(
+            ref.run_dir / "artifacts",
+            "/workspace/artifacts",
+            read_only=False,
+            create_host_path=True,
+        )
+    )
+    lines.append(
+        _bind(
+            ref.run_dir / "trajectory",
+            "/var/lib/vulnharness/trajectory",
+            read_only=False,
+            create_host_path=True,
+        )
     )
     return "".join(lines)
 
@@ -172,22 +215,37 @@ def write_compose(
     home: Home,
     ref: RunRef,
     *,
+    image: str,
+    profile: Path,
+    skills: Path,
+    files: tuple[HarnessFile, ...] | list[HarnessFile] = (),
     task: str | None = None,
     mounts: list[ExtraMount] | None = None,
-    settings_path: Path | None = None,
-    pi_model: str | None = None,
-    pi_thinking: str | None = None,
+    model: str | None = None,
+    effort: str | None = None,
 ) -> Path:
     ref.engine_dir.mkdir(parents=True, exist_ok=True)
     ref.run_dir.mkdir(parents=True, exist_ok=True)
-    text = render_compose(
+    (ref.run_dir / "artifacts").mkdir(exist_ok=True)
+    (ref.run_dir / "trajectory").mkdir(exist_ok=True)
+    profile.mkdir(parents=True, exist_ok=True)
+    prompt_file = None
+    if task:
+        prompt_file = ref.engine_dir / "prompt.md"
+        text = task if task.endswith("\n") else task + "\n"
+        prompt_file.write_text(text, encoding="utf-8")
+    rendered = render_compose(
         home,
         ref,
+        image=image,
+        profile=profile,
+        skills=skills,
+        files=files,
         task=task,
+        prompt_file=prompt_file,
         mounts=mounts,
-        settings_path=settings_path,
-        pi_model=pi_model,
-        pi_thinking=pi_thinking,
+        model=model,
+        effort=effort,
     )
-    ref.compose_file.write_text(text, encoding="utf-8")
+    ref.compose_file.write_text(rendered, encoding="utf-8")
     return ref.compose_file

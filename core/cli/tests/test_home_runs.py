@@ -5,9 +5,11 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from cli.compose_gen import render_compose
-from cli.home import PI_FILES, Home, repo_root
+from cli.compose_gen import write_compose
+from cli.harness import HarnessFile, HarnessManifest
+from cli.home import DEFAULT_PI_IMAGE, Home
 from cli.main import main
 from cli.run_store import (
     display_name,
@@ -19,13 +21,28 @@ from cli.run_store import (
 )
 
 
-def write_pi(home: Path) -> None:
-    home.mkdir(parents=True, exist_ok=True)
-    for name in PI_FILES:
-        (home / name).write_text("{}\n")
+PI_MANIFEST = HarnessManifest(
+    id="pi",
+    files=(
+        HarnessFile("auth.json", "/root/.pi/agent/auth.json"),
+        HarnessFile("models.json", "/root/.pi/agent/models.json"),
+    ),
+    effort=True,
+)
+
+
+def write_profile(home: Path) -> None:
+    profile = home / "profiles" / "pi"
+    profile.mkdir(parents=True, exist_ok=True)
+    for name in PI_MANIFEST.requires:
+        (profile / name).write_text("{}\n")
 
 
 class HomeRunsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._manifest = patch("cli.main.read_manifest", return_value=PI_MANIFEST)
+        self._manifest.start()
+        self.addCleanup(self._manifest.stop)
     def test_target_id_stable_and_renames(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "kirki"
@@ -44,19 +61,36 @@ class HomeRunsTest(unittest.TestCase):
             target.mkdir()
             (target / "readme.txt").write_text("x")
             home = Home(home_root)
-            write_pi(home_root)
-            self.assertFalse(home.missing_pi_files())
+            write_profile(home_root)
+            skills = Path(tmp) / "skills"
+            skills.mkdir()
             ref = resolve_run_ref(home, target=target, run_id="r1", fresh=True)
             self.assertEqual(ref.project, "vh-plugin-r1")
             self.assertEqual(ref.run_dir, home.runs_root / ref.target_id / "r1")
-            text = render_compose(home, ref, task="{{hunt:logic}}")
+            write_compose(
+                home,
+                ref,
+                image=DEFAULT_PI_IMAGE,
+                profile=home.profile_dir("pi"),
+                skills=skills,
+                files=PI_MANIFEST.files,
+                task="{{hunt:logic}}",
+            )
+            text = ref.compose_file.read_text()
             self.assertIn(f"name: {ref.project}", text)
             self.assertIn(f"container_name: {ref.project}", text)
             self.assertIn("grok-oauth:172.20.0.1", text)
             self.assertIn("target: /workspace/target", text)
             self.assertIn("target: /workspace/artifacts", text)
-            self.assertIn("TASK=", text)
-            self.assertIn("hunt:logic", text)
+            self.assertIn("target: /var/lib/vulnharness/trajectory", text)
+            self.assertIn("target: /root/.agents/skills", text)
+            self.assertIn("target: /run/vulnharness/secrets", text)
+            self.assertIn("target: /run/vulnharness/prompt.md", text)
+            self.assertIn("{{hunt:logic}}", (ref.engine_dir / "prompt.md").read_text())
+            self.assertNotIn("TASK=", text)
+            self.assertNotIn("VULNHARNESS_PI_", text)
+            self.assertIn("target: /root/.pi/agent/models.json", text)
+            self.assertIn("target: /root/.pi/agent/auth.json", text)
             self.assertNotIn("/workspace/wordpress", text)
             record_run(home, ref)
             again = resolve_run_ref(home, target=target, continue_last=True)
@@ -68,7 +102,7 @@ class HomeRunsTest(unittest.TestCase):
             home_root = Path(tmp) / "home"
             target = Path(tmp) / "acf"
             target.mkdir()
-            write_pi(home_root)
+            write_profile(home_root)
             rc = main(
                 [
                     "up",
@@ -87,10 +121,13 @@ class HomeRunsTest(unittest.TestCase):
             cfg_path = home_root / "config.json"
             self.assertTrue(cfg_path.is_file())
             data = json.loads(cfg_path.read_text())
-            self.assertEqual(data["image"], "vulnharness-docker")
+            self.assertEqual(data["harnesses"]["pi"], DEFAULT_PI_IMAGE)
             self.assertEqual(data["mounts"], [])
             self.assertNotIn("skills", data)
-            cfg_path.write_text('{"image": "custom", "runtime": "sysbox-runc", "extra_hosts": [], "mounts": []}\n')
+            self.assertNotIn("image", data)
+            cfg_path.write_text(
+                '{"harnesses": {"pi": "custom:1"}, "runtime": "sysbox-runc", "extra_hosts": [], "mounts": []}\n'
+            )
             self.assertEqual(
                 main(
                     [
@@ -104,12 +141,48 @@ class HomeRunsTest(unittest.TestCase):
                 ),
                 0,
             )
-            self.assertEqual(json.loads(cfg_path.read_text())["image"], "custom")
+            self.assertEqual(json.loads(cfg_path.read_text())["harnesses"]["pi"], "custom:1")
             self.assertTrue((home_root / "engine").is_dir())
             compose = next((home_root / "engine").iterdir()) / "docker-compose.yaml"
             self.assertTrue(compose.is_file())
+            self.assertIn("custom:1", compose.read_text())
             self.assertIn("source: " + str(target), compose.read_text())
             self.assertNotIn("docker-compose.yaml", list(p.name for p in target.iterdir()))
+
+    def test_profile_uses_image_id_not_short_name(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home_root = Path(tmp) / "home"
+            target = Path(tmp) / "plug"
+            target.mkdir()
+            home_root.mkdir()
+            (home_root / "config.json").write_text(
+                json.dumps(
+                    {
+                        "runtime": "sysbox-runc",
+                        "extra_hosts": [],
+                        "harnesses": {"cx": "vulnharness-pi:0.85.1"},
+                        "mounts": [],
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(SystemExit) as cm:
+                main(
+                    [
+                        "up",
+                        "--home",
+                        str(home_root),
+                        "--target",
+                        str(target),
+                        "--harness",
+                        "cx",
+                        "--no-start",
+                    ]
+                )
+            text = str(cm.exception)
+            self.assertIn(str(home_root / "profiles" / "pi"), text)
+            self.assertNotIn(str(home_root / "profiles" / "cx"), text)
 
     def test_up_without_pi_files_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -119,8 +192,7 @@ class HomeRunsTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as cm:
                 main(["up", "--home", str(home_root), "--target", str(target), "--no-start"])
             self.assertIn("missing", str(cm.exception))
-            self.assertIn("settings.json", str(cm.exception))
-            self.assertFalse((home_root / "config.json").exists())
+            self.assertIn("auth.json", str(cm.exception))
 
     def test_status_is_read_only(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -140,7 +212,7 @@ class HomeRunsTest(unittest.TestCase):
             target.mkdir()
             wp.mkdir()
             scratch.mkdir()
-            write_pi(home_root)
+            write_profile(home_root)
             rc = main(
                 [
                     "up",
@@ -172,7 +244,7 @@ class HomeRunsTest(unittest.TestCase):
             home_root = Path(tmp) / "home"
             target = Path(tmp) / "plug"
             target.mkdir()
-            write_pi(home_root)
+            write_profile(home_root)
             args = ["--home", str(home_root), "--target", str(target), "--no-start"]
             self.assertEqual(main(["up", *args, "--run-id", "keep"]), 0)
             self.assertEqual(main(["up", *args, "--fresh", "--run-id", "other"]), 0)
@@ -190,14 +262,14 @@ class HomeRunsTest(unittest.TestCase):
             home_root = Path(tmp) / "home"
             target = Path(tmp) / "plug"
             target.mkdir()
-            write_pi(home_root)
+            write_profile(home_root)
             args = ["--home", str(home_root), "--target", str(target), "--no-start"]
             self.assertEqual(main(["up", *args, "--run-id", "a"]), 0)
             self.assertEqual(main(["up", *args, "-t", "{{hunt:logic}}"]), 0)
             run_ids = sorted(p.name for p in (home_root / "runs").glob("*/*") if p.is_dir())
             self.assertEqual(run_ids, ["a"])
-            compose = next((home_root / "engine").iterdir()) / "docker-compose.yaml"
-            self.assertIn("hunt:logic", compose.read_text())
+            engine = next((home_root / "engine").iterdir())
+            self.assertIn("{{hunt:logic}}", (engine / "prompt.md").read_text())
 
     def test_run_id_is_per_target(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -206,7 +278,7 @@ class HomeRunsTest(unittest.TestCase):
             b = Path(tmp) / "plug-b"
             a.mkdir()
             b.mkdir()
-            write_pi(home_root)
+            write_profile(home_root)
             self.assertEqual(
                 main(["up", "--home", str(home_root), "--target", str(a), "--run-id", "keep", "--no-start"]),
                 0,
@@ -226,7 +298,7 @@ class HomeRunsTest(unittest.TestCase):
             home_root = Path(tmp) / "home"
             target = Path(tmp) / "plug"
             target.mkdir()
-            write_pi(home_root)
+            write_profile(home_root)
             self.assertEqual(
                 main(["up", "--home", str(home_root), "--target", str(target), "--run-id", "s1", "--no-start"]),
                 0,
@@ -251,7 +323,7 @@ class HomeRunsTest(unittest.TestCase):
             b = Path(tmp) / "plug-b"
             a.mkdir()
             b.mkdir()
-            write_pi(home_root)
+            write_profile(home_root)
             self.assertEqual(
                 main(["up", "--home", str(home_root), "--target", str(a), "--run-id", "one", "--no-start"]),
                 0,
@@ -287,7 +359,22 @@ class HomeRunsTest(unittest.TestCase):
             home_root = Path(tmp) / "home"
             target = Path(tmp) / "plug"
             target.mkdir()
-            write_pi(home_root)
+            skill = Path(tmp) / "skills" / "demo"
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text("# demo\n")
+            write_profile(home_root)
+            (home_root / "config.json").write_text(
+                json.dumps(
+                    {
+                        "runtime": "sysbox-runc",
+                        "extra_hosts": [],
+                        "harnesses": {"pi": "vulnharness-pi:0.85.1"},
+                        "mounts": [],
+                        "skills": str(skill.parent),
+                    }
+                )
+                + "\n"
+            )
             self.assertEqual(
                 main(["up", "--home", str(home_root), "--target", str(target), "--run-id", "lock1", "--no-start"]),
                 0,
@@ -295,9 +382,7 @@ class HomeRunsTest(unittest.TestCase):
             lock = next((home_root / "runs").glob("*/lock1/skills.lock.json"))
             data = json.loads(lock.read_text())
             ids = {item["id"] for item in data["skills"]}
-            self.assertTrue(ids)
-            self.assertTrue(any(item["id"].startswith("runtime/") for item in data["skills"]))
-            self.assertTrue((repo_root() / "skills").is_dir())
+            self.assertIn("runtime/demo", ids)
 
 
 if __name__ == "__main__":

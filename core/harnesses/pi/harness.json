@@ -1,0 +1,16 @@
+{
+  "id": "pi",
+  "version": "0.85.1",
+  "effort": true,
+  "skills_container": "/root/.pi/agent/skills",
+  "files": [
+    {"name": "auth.json", "path": "/root/.pi/agent/auth.json"},
+    {"name": "models.json", "path": "/root/.pi/agent/models.json"},
+    {"name": "web-search.json", "path": "/root/.pi/web-search.json"}
+  ],
+  "traces": [
+    {"name": "pi-sessions", "path": "/root/.pi/agent/sessions"},
+    {"name": "pi-teams", "path": "/root/.pi/teams"},
+    {"name": "pi-tasks", "path": "/root/.pi/tasks"}
+  ]
+}

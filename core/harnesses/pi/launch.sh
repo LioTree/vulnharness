@@ -130,8 +130,9 @@ WORKSPACE_ROOT="${WORKSPACE_ROOT:-/workspace}"
 VULNHARNESS_TMUX_SESSION="${VULNHARNESS_TMUX_SESSION:-vulnharness}"
 VULNHARNESS_LEADER_NAME="${VULNHARNESS_LEADER_NAME:-vulnharness}"
 VULNHARNESS_RUNTIME_DIR="${VULNHARNESS_RUNTIME_DIR:-/tmp/vulnharness-launch}"
-VULNHARNESS_PI_MODEL="${VULNHARNESS_PI_MODEL:-}"
-VULNHARNESS_PI_THINKING="${VULNHARNESS_PI_THINKING:-}"
+VULNHARNESS_MODEL="${VULNHARNESS_MODEL:-}"
+VULNHARNESS_EFFORT="${VULNHARNESS_EFFORT:-}"
+VULNHARNESS_PROMPT_FILE="${VULNHARNESS_PROMPT_FILE:-}"
 # Parent directory for run-meta-<timestamp>/ (TASK only).
 # Unset → ${WORKSPACE_ROOT}/artifacts. Empty string → skip writing run-meta.
 # Skills provenance is the host-side skills.lock.json. Model used is in Pi traces.
@@ -197,6 +198,10 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
+if [ -z "$task" ] && [ -n "$VULNHARNESS_PROMPT_FILE" ] && [ -f "$VULNHARNESS_PROMPT_FILE" ]; then
+    task="$(cat "$VULNHARNESS_PROMPT_FILE")"
+fi
+
 if [ -n "$task" ] && [[ "$task" == *"{{"* ]]; then
     task="$(expand_task_templates "$task")"
 fi
@@ -236,11 +241,11 @@ pi_args+=(
     --name "$VULNHARNESS_LEADER_NAME"
 )
 
-if [ -n "$VULNHARNESS_PI_MODEL" ]; then
-    pi_args+=(--model "$VULNHARNESS_PI_MODEL")
+if [ -n "$VULNHARNESS_MODEL" ]; then
+    pi_args+=(--model "$VULNHARNESS_MODEL")
 fi
-if [ -n "$VULNHARNESS_PI_THINKING" ]; then
-    pi_args+=(--thinking "$VULNHARNESS_PI_THINKING")
+if [ -n "$VULNHARNESS_EFFORT" ]; then
+    pi_args+=(--thinking "$VULNHARNESS_EFFORT")
 fi
 
 write_leader_command "$interactive_command_file" "${pi_args[@]}"
@@ -318,6 +323,24 @@ write_run_meta() {
 
 write_run_meta
 
+write_back_secrets() {
+    local secrets="/run/vulnharness/secrets"
+    local spec="/opt/vulnharness/harness.json"
+    local name path
+    if [ ! -d "$secrets" ] || [ ! -f "$spec" ]; then
+        return 0
+    fi
+    # A CLI that rewrites a mounted file by rename leaves the new file in the
+    # container layer. Copy declared files back onto the profile mount.
+    while IFS="$(printf '\t')" read -r name path; do
+        if [ -n "$name" ] && [ -f "$path" ]; then
+            cp -a "$path" "$secrets/$name" 2>/dev/null || true
+        fi
+    done <<EOF
+$(jq -r '.files[]? | "\(.name)\t\(.path)"' "$spec" 2>/dev/null || true)
+EOF
+}
+
 if ! command -v tmux >/dev/null 2>&1; then
     echo "tmux is required but was not found in PATH" >&2
     exit 1
@@ -346,10 +369,12 @@ fi
 echo "Attach with: docker exec -it <container> tmux attach -t $VULNHARNESS_TMUX_SESSION"
 
 terminate() {
+    write_back_secrets
     tmux kill-session -t "$VULNHARNESS_TMUX_SESSION" 2>/dev/null || true
     exit 0
 }
 trap terminate INT TERM
+trap write_back_secrets EXIT
 
 # Keep the container up after Pi/tmux exits so interactive follow-up work
 # can continue. Respawn an empty Pi (do not replay the original TASK).

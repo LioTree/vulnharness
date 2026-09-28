@@ -21,7 +21,7 @@ leader 在派发 teammate 时：
 
 ## 产物与结论
 
-所有由 agent team 产生的源码、diff、环境文件、PoC、日志、截图和分析笔记都应落盘到 `/workspace/artifacts/` 下的任务目录。路径要稳定、可审计，并在最终结论中列出。Pi 会话轨迹在 `pi-sessions/`、`pi-teams/`、`pi-tasks/`；开跑瞬间的 TASK 在 `run-meta-<utc>/TASK.md`。不要把密钥写进 artifacts。
+所有由 agent team 产生的源码、diff、环境文件、PoC、日志、截图和分析笔记都应落盘到 `/workspace/artifacts/` 下的任务目录。路径要稳定、可审计，并在最终结论中列出。Pi 会话轨迹在 `/var/lib/vulnharness/trajectory/` 下的 `pi-sessions/`、`pi-teams/`、`pi-tasks/`；开跑瞬间的 TASK 在 `/workspace/artifacts/run-meta-<utc>/TASK.md`。不要把密钥写进 artifacts。
 
 最终结论必须区分：
 

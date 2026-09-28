@@ -18,8 +18,8 @@ from cli.compose_gen import (
     parse_mount,
     write_compose,
 )
+from cli.harness import read_manifest
 from cli.home import Home, default_home
-from cli.pi_model import parse_model, write_run_settings
 from cli.run_store import (
     RunRef,
     iter_runs,
@@ -99,14 +99,26 @@ def refuse_grok_oauth(project: str, include: bool) -> None:
     )
 
 
-def require_initialized(home: Home) -> None:
-    missing = home.missing_pi_files()
+def require_secrets(home: Home, harness: str, requires: tuple[str, ...] | list[str]) -> None:
+    missing = home.missing_secrets(harness, requires)
     if not missing:
         return
+    profile = home.profile_dir(harness)
     raise SystemExit(
-        f"error: missing {', '.join(missing)} in {home.root}\n"
-        f"Put your own settings.json, models.json, auth.json, and web-search.json there."
+        f"error: missing {', '.join(missing)} in {profile}\n"
+        f"The {harness} image expects those files in its profile."
     )
+
+
+def resolve_effort(args: argparse.Namespace, prev: dict) -> str | None:
+    effort = (getattr(args, "effort", None) or "").strip()
+    thinking = (getattr(args, "thinking", None) or "").strip()
+    if effort and thinking and effort != thinking:
+        raise SystemExit("error: --effort and --thinking disagree")
+    chosen = effort or thinking
+    if not chosen:
+        chosen = str(prev.get("effort") or prev.get("thinking") or "").strip()
+    return chosen or None
 
 
 def resolve_run_id(args: argparse.Namespace) -> str | None:
@@ -186,7 +198,6 @@ def resolve_existing_ref(home: Home, args: argparse.Namespace) -> RunRef:
 
 def cmd_up(args: argparse.Namespace) -> int:
     home = home_from_args(args)
-    require_initialized(home)
     if home.ensure_for_up():
         print(f"[ok] wrote {home.config_path}", file=sys.stderr)
     ref = resolve_up_ref(home, args)
@@ -196,30 +207,48 @@ def cmd_up(args: argparse.Namespace) -> int:
         print(f"[ok] run {ref.run_dir}", file=sys.stderr)
         print(f"[ok] exec: vulnharness exec --target {ref.target}", file=sys.stderr)
         return 0
+    prev = run_by_id(home, ref.target_id, ref.run_id) or {}
+    harness = home.resolve_harness_name(
+        getattr(args, "harness", None),
+        previous=str(prev.get("harness") or "") or None,
+    )
+    cfg = home.load_config()
+    image = home.harnesses(cfg)[harness]
+    manifest = read_manifest(image)
+    model = (args.model or "").strip() or str(prev.get("model") or "").strip() or None
+    effort = resolve_effort(args, prev)
+    if effort and not manifest.effort:
+        raise SystemExit(f"error: harness {harness} does not accept --effort")
+    require_secrets(home, manifest.id, manifest.requires)
+    skills = home.skills_dir(cfg)
+    if not skills.is_dir():
+        raise SystemExit(
+            f"error: skills directory not found: {skills}\n"
+            'Set "skills" in config.json to the skills checkout.'
+        )
     task = (args.task or "").strip() or None
     extras = extra_mounts_for_up(home, args, ref)
     cfg_n = len(mounts_from_config(home))
-    prev = run_by_id(home, ref.target_id, ref.run_id) or {}
-    spec = parse_model(
-        (args.model or "").strip() or prev.get("model"),
-        thinking=(args.thinking or "").strip() or prev.get("thinking"),
-    )
-    settings_path = write_run_settings(home, ref, spec)
     write_compose(
         home,
         ref,
+        image=image,
+        profile=home.profile_dir(manifest.id),
+        skills=skills,
+        files=manifest.files,
         task=task,
         mounts=extras,
-        settings_path=settings_path,
-        pi_model=spec.model_flag,
-        pi_thinking=spec.thinking,
+        model=model,
+        effort=effort,
     )
     record_run(
         home,
         ref,
         extra_mounts=[m.as_record() for m in extras[cfg_n:]],
-        model=spec.model_flag,
-        thinking=spec.thinking,
+        model=model,
+        effort=effort,
+        harness=harness,
+        image=image,
     )
     write_skills_lock(
         ref.run_dir / "skills.lock.json",
@@ -292,14 +321,15 @@ def cmd_status(args: argparse.Namespace) -> int:
     print(f"home     {home.root}")
     print(f"target   {target}")
     print(f"id       {tid}")
-    missing = home.missing_pi_files()
-    if missing:
-        print(f"missing  {', '.join(missing)}")
     prev = last_run(home, tid)
     if not prev:
         print("run      (none)")
         return 0
     print(f"project  {prev.get('project')}")
+    if prev.get("harness"):
+        print(f"harness  {prev.get('harness')}")
+    if prev.get("image"):
+        print(f"image    {prev.get('image')}")
     print(f"run      {prev.get('run_dir')}")
     print(f"engine   {prev.get('engine_dir')}")
     ref = run_ref_from_record(home, prev)
@@ -340,6 +370,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     up = sub.add_parser("up", help="start or resume a resident run")
     add_common_opts(up)
+    up.add_argument(
+        "--harness",
+        default=None,
+        help="harness name from config.json harnesses (default: the only one, or default_harness)",
+    )
     up.add_argument("--fresh", action="store_true", help="start a new run")
     up.add_argument(
         "--run-id",
@@ -362,12 +397,17 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument(
         "--model",
         default=None,
-        help="Pi model for this run, e.g. grok-oauth/grok-4.6 or grok-4.6:xhigh",
+        help="model string passed to the harness; not normalized",
+    )
+    up.add_argument(
+        "--effort",
+        default=None,
+        help="effort string passed to the harness; not normalized",
     )
     up.add_argument(
         "--thinking",
         default=None,
-        help="Pi thinking level: off, minimal, low, medium, high, xhigh, max",
+        help="alias for --effort",
     )
     up.add_argument(
         "--no-start",
