@@ -127,7 +127,7 @@ def render_compose(
     *,
     image: str,
     profile: Path,
-    skills: Path,
+    skill_checkouts: list[Path] | tuple[Path, ...] = (),
     files: tuple[HarnessFile, ...] | list[HarnessFile] = (),
     task: str | None = None,
     prompt_file: Path | None = None,
@@ -175,9 +175,15 @@ def render_compose(
         lines.append(
             _bind(profile / item.name, item.path, read_only=False, create_host_path=False)
         )
-    lines.append(
-        _bind(skills, "/root/.agents/skills", read_only=True, create_host_path=False)
-    )
+    for checkout in skill_checkouts:
+        lines.append(
+            _bind(
+                checkout,
+                f"/root/.agents/skills/{checkout.name}",
+                read_only=True,
+                create_host_path=False,
+            )
+        )
     if prompt_file is not None:
         lines.append(
             _bind(
@@ -217,7 +223,7 @@ def write_compose(
     *,
     image: str,
     profile: Path,
-    skills: Path,
+    skill_checkouts: list[Path] | tuple[Path, ...] = (),
     files: tuple[HarnessFile, ...] | list[HarnessFile] = (),
     task: str | None = None,
     mounts: list[ExtraMount] | None = None,
@@ -240,7 +246,7 @@ def write_compose(
         ref,
         image=image,
         profile=profile,
-        skills=skills,
+        skill_checkouts=skill_checkouts,
         files=files,
         task=task,
         prompt_file=prompt_file,

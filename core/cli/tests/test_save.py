@@ -76,7 +76,7 @@ class SaveAndFetchTest(unittest.TestCase):
                         "extra_hosts": [],
                         "harnesses": {"pi": "vulnharness-pi:0.85.1"},
                         "mounts": [],
-                        "skills": str(skills.parent),
+                        "skills": [str(skills.parent)],
                     }
                 )
                 + "\n",

@@ -72,7 +72,7 @@ class HomeRunsTest(unittest.TestCase):
                 ref,
                 image=DEFAULT_PI_IMAGE,
                 profile=home.profile_dir("pi"),
-                skills=skills,
+                skill_checkouts=[skills],
                 files=PI_MANIFEST.files,
                 task="{{hunt:logic}}",
             )
@@ -370,7 +370,7 @@ class HomeRunsTest(unittest.TestCase):
                         "extra_hosts": [],
                         "harnesses": {"pi": "vulnharness-pi:0.85.1"},
                         "mounts": [],
-                        "skills": str(skill.parent),
+                        "skills": [str(skill.parent)],
                     }
                 )
                 + "\n"

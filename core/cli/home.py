@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -13,6 +14,28 @@ DEFAULT_HARNESS = "pi"
 DEFAULT_RUNTIME = "sysbox-runc"
 DEFAULT_EXTRA_HOSTS = ("grok-oauth:172.20.0.1",)
 HARNESS_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
+GIT_URL = re.compile(r"^(https?://|ssh://|git@|file://)")
+
+
+def is_git_url(value: str) -> bool:
+    return bool(GIT_URL.match(value))
+
+
+def repo_name(url: str) -> str:
+    name = url.rstrip("/").rsplit("/", 1)[-1]
+    if name.endswith(".git"):
+        name = name[:-4]
+    if not name or not HARNESS_NAME.match(name):
+        raise ValueError(f"cannot name a skill checkout from {url}")
+    return name
+
+
+def is_tool_agents_skills(path: Path) -> bool:
+    parts = path.resolve().parts
+    return any(
+        part == ".agents" and i + 1 < len(parts) and parts[i + 1] == "skills"
+        for i, part in enumerate(parts)
+    )
 
 
 def core_root() -> Path:
@@ -68,15 +91,58 @@ class Home:
     def engine_root(self) -> Path:
         return self.root / "engine"
 
-    def skills_dir(self, config: dict[str, Any] | None = None) -> Path:
+    def agents_skills_root(self) -> Path:
+        return (Path.home() / ".agents" / "skills").resolve()
+
+    def skill_sources(self, config: dict[str, Any] | None = None) -> list[str]:
         cfg = config or self.load_config()
-        raw = str(cfg.get("skills") or "").strip()
-        if raw:
-            return Path(raw).expanduser().resolve()
-        sibling = repo_root().parent / "vulnharness-skills"
-        if sibling.is_dir():
-            return sibling.resolve()
-        return (package_root() / "skills").resolve()
+        raw = cfg.get("skills", [])
+        if raw is None or raw == "":
+            return []
+        if isinstance(raw, str) or not isinstance(raw, list):
+            raise ValueError(
+                'config.json "skills" must be a list of git URLs or local checkouts'
+            )
+        return [str(item).strip() for item in raw if str(item).strip()]
+
+    def ensure_skill_checkouts(
+        self,
+        config: dict[str, Any] | None = None,
+        *,
+        clone_root: Path | None = None,
+    ) -> list[Path]:
+        """Clone missing git URLs. Do not pull a checkout that already exists."""
+        root = (clone_root or self.agents_skills_root()).resolve()
+        found: list[Path] = []
+        names: set[str] = set()
+        for item in self.skill_sources(config):
+            if is_git_url(item):
+                dest = root / repo_name(item)
+                if not dest.exists():
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    proc = subprocess.run(
+                        ["git", "clone", "--", item, str(dest)],
+                        capture_output=True,
+                        text=True,
+                    )
+                    if proc.returncode != 0:
+                        detail = (proc.stderr or proc.stdout).strip()
+                        raise SystemExit(f"error: git clone failed for {item}: {detail}")
+                elif not (dest / ".git").exists():
+                    raise SystemExit(f"error: {dest} exists and is not a git checkout")
+            else:
+                dest = Path(item).expanduser().resolve()
+                if not dest.is_dir():
+                    raise SystemExit(f"error: skills checkout not found: {dest}")
+            if is_tool_agents_skills(dest):
+                raise SystemExit(
+                    f"error: refusing to mount host-only skills: {dest}"
+                )
+            if dest.name in names:
+                raise SystemExit(f"error: two skill checkouts are both named {dest.name}")
+            names.add(dest.name)
+            found.append(dest)
+        return found
 
     def load_config(self) -> dict[str, Any]:
         cfg = default_config()
@@ -88,8 +154,6 @@ class Home:
                         'config.json "image" is no longer used; '
                         'set "harnesses": {"pi": "<image tag>"}'
                     )
-                if not str(data.get("skills") or "").strip():
-                    data.pop("skills", None)
                 cfg.update(data)
         hosts = cfg.get("extra_hosts") or list(DEFAULT_EXTRA_HOSTS)
         cfg["extra_hosts"] = [str(h) for h in hosts]

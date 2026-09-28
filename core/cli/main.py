@@ -246,11 +246,15 @@ def load_or_freeze_project(home: Home, tid: str, cfg: dict, mounts: list[dict]) 
         if added:
             data.setdefault("mounts", []).extend(added)
             path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        if "skills" not in data:
+            data["skills"] = home.skill_sources(cfg)
+            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
         return data
     data = {
         "runtime": cfg.get("runtime"),
         "extra_hosts": list(cfg.get("extra_hosts") or []),
         "mounts": mounts,
+        "skills": home.skill_sources(cfg),
     }
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
@@ -320,14 +324,9 @@ def cmd_up(args: argparse.Namespace) -> int:
     if effort and not manifest.effort:
         raise SystemExit(f"error: harness {harness} does not accept --effort")
     require_secrets(home, manifest.id, manifest.requires)
-    skills = home.skills_dir(cfg)
-    if not skills.is_dir():
-        raise SystemExit(
-            f"error: skills directory not found: {skills}\n"
-            'Set "skills" in config.json to the skills checkout.'
-        )
+    checkouts = home.ensure_skill_checkouts({"skills": frozen.get("skills") or []})
     prompt = prompt_from_args(args, prev)
-    skill_text, skill_digest = skill_records(skills)
+    skill_text, skill_digest = skill_records(checkouts)
     bodies = condition_bodies(
         image=image,
         model=model,
@@ -369,7 +368,7 @@ def cmd_up(args: argparse.Namespace) -> int:
         ref,
         image=image,
         profile=home.profile_dir(manifest.id),
-        skills=skills,
+        skill_checkouts=checkouts,
         files=manifest.files,
         task=task,
         mounts=extras,
@@ -390,7 +389,11 @@ def cmd_up(args: argparse.Namespace) -> int:
     )
     write_skills_lock(
         ref.run_dir / "skills.lock.json",
-        discover_skills(home.skills_dir(), kind="runtime"),
+        [
+            item
+            for checkout in checkouts
+            for item in discover_skills(checkout, kind="runtime")
+        ],
     )
     print(f"[ok] project {ref.project}", file=sys.stderr)
     print(f"[ok] target  {ref.target}", file=sys.stderr)

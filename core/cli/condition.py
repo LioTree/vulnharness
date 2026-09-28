@@ -62,27 +62,30 @@ def _git(cwd: Path, *args: str) -> str | None:
     return proc.stdout.strip()
 
 
-def skill_records(root: Path) -> tuple[str, str]:
+def skill_records(roots: Path | list[Path]) -> tuple[str, str]:
     """Return (skills file text, skills.digest text). Digest is empty when every skill is a clean commit."""
-    if not root.is_dir():
-        return "", ""
+    if isinstance(roots, Path):
+        roots = [roots]
     lines: list[str] = []
     dirty: list[str] = []
-    for meta in discover_skills(root, kind="runtime"):
-        skill_dir = root / str(meta["path"])
-        top = _git(skill_dir, "rev-parse", "--show-toplevel")
-        remote = _git(skill_dir, "remote", "get-url", "origin") if top else None
-        commit = _git(skill_dir, "rev-parse", "HEAD") if top else None
-        rel = skill_dir.relative_to(Path(top)).as_posix() if top else str(meta["path"])
-        if remote and commit:
-            line = f"{remote}@{commit} {rel}"
-        else:
-            line = rel
-        lines.append(line)
-        porcelain = _git(skill_dir, "status", "--porcelain", "--", str(skill_dir)) if top else None
-        unclean = bool(porcelain) or not commit
-        if unclean:
-            dirty.append(f"{line} {meta.get('digest') or dir_digest(skill_dir)}")
+    for root in roots:
+        if not root.is_dir():
+            continue
+        for meta in discover_skills(root, kind="runtime"):
+            skill_dir = root / str(meta["path"])
+            top = _git(skill_dir, "rev-parse", "--show-toplevel")
+            remote = _git(skill_dir, "remote", "get-url", "origin") if top else None
+            commit = _git(skill_dir, "rev-parse", "HEAD") if top else None
+            rel = skill_dir.relative_to(Path(top)).as_posix() if top else str(meta["path"])
+            if remote and commit:
+                line = f"{remote}@{commit} {rel}"
+            else:
+                line = rel
+            lines.append(line)
+            porcelain = _git(skill_dir, "status", "--porcelain", "--", str(skill_dir)) if top else None
+            unclean = bool(porcelain) or not commit
+            if unclean:
+                dirty.append(f"{line} {meta.get('digest') or dir_digest(skill_dir)}")
     lines.sort()
     dirty.sort()
     skills = "".join(line + "\n" for line in lines)
