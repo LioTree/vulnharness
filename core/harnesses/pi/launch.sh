@@ -141,6 +141,13 @@ VULNHARNESS_PROMPT_FILE="${VULNHARNESS_PROMPT_FILE:-}"
 dry_run=0
 task="${TASK:-${TARGET:-}}"
 
+# This marker shares the run's durable trajectory mount. Once an initial
+# prompt has been started, a restarted container resumes its saved session
+# instead of re-sending the prompt.
+trajectory_dir="/var/lib/vulnharness/trajectory"
+resume_marker="${trajectory_dir}/.vulnharness-initial-prompt-started"
+resume_existing=0
+
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --task)
@@ -198,7 +205,12 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 
-if [ -z "$task" ] && [ -n "$VULNHARNESS_PROMPT_FILE" ] && [ -f "$VULNHARNESS_PROMPT_FILE" ]; then
+# The durable marker wins over every initial-prompt source on resume.
+if [ -e "$resume_marker" ]; then
+    resume_existing=1
+    task=""
+fi
+if [ "$resume_existing" -eq 0 ] && [ -z "$task" ] && [ -n "$VULNHARNESS_PROMPT_FILE" ] && [ -f "$VULNHARNESS_PROMPT_FILE" ]; then
     task="$(cat "$VULNHARNESS_PROMPT_FILE")"
 fi
 
@@ -248,10 +260,15 @@ if [ -n "$VULNHARNESS_EFFORT" ]; then
     pi_args+=(--thinking "$VULNHARNESS_EFFORT")
 fi
 
-write_leader_command "$interactive_command_file" "${pi_args[@]}"
+resume_args=("${pi_args[@]}" --continue)
+write_leader_command "$interactive_command_file" "${resume_args[@]}"
 
 if [ -n "$task" ]; then
     pi_args+=("@$prompt_file")
+fi
+
+if [ "$resume_existing" -eq 1 ]; then
+    pi_args+=(--continue)
 fi
 
 write_leader_command "$command_file" "${pi_args[@]}"
@@ -322,6 +339,9 @@ write_run_meta() {
 }
 
 write_run_meta
+
+mkdir -p "$trajectory_dir"
+: > "$resume_marker"
 
 write_back_secrets() {
     local secrets="/run/vulnharness/secrets"

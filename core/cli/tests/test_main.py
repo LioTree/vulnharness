@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cli.harness import HarnessFile, HarnessManifest
-from cli.main import is_grok_oauth_name, main
+from cli.main import has_compose_project_flag, is_grok_oauth_name, main
 
 PI_MANIFEST = HarnessManifest(
     id="pi",
@@ -36,6 +36,13 @@ class CliMainTest(unittest.TestCase):
         self._manifest = patch("cli.main.read_manifest", return_value=PI_MANIFEST)
         self._manifest.start()
         self.addCleanup(self._manifest.stop)
+
+    def test_project_flag_guard_does_not_block_container_arguments(self) -> None:
+        self.assertTrue(has_compose_project_flag(("-p", "wrong", "ps")))
+        self.assertTrue(has_compose_project_flag(("--project-name=wrong", "ps")))
+        self.assertFalse(
+            has_compose_project_flag(("exec", "-T", "vulnharness", "tmux", "capture-pane", "-p"))
+        )
 
     def test_exec_default_tmux_and_custom(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

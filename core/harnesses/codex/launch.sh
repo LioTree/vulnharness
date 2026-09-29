@@ -12,6 +12,14 @@ if [ -n "${VULNHARNESS_PROMPT_FILE:-}" ] && [ -f "$VULNHARNESS_PROMPT_FILE" ]; t
     task="$(cat "$VULNHARNESS_PROMPT_FILE")"
 fi
 
+trajectory_dir="/var/lib/vulnharness/trajectory"
+resume_marker="${trajectory_dir}/.vulnharness-initial-prompt-started"
+resume_existing=0
+if [ -e "$resume_marker" ]; then
+    resume_existing=1
+    task=""
+fi
+
 mkdir -p "$CODEX_HOME" "$VULNHARNESS_RUNTIME_DIR"
 if [ -z "${OPENAI_API_KEY:-}" ] && [ -f "$CODEX_HOME/auth.json" ]; then
     OPENAI_API_KEY="$(python3 -c 'import json; print(json.load(open("/root/.codex/auth.json")).get("OPENAI_API_KEY") or "")')"
@@ -31,14 +39,25 @@ toml_string() {
 
 args=(codex --dangerously-bypass-approvals-and-sandbox -C "$WORKSPACE_ROOT")
 if [ -n "${VULNHARNESS_MODEL:-}" ]; then
-    args+=(-m "$VULNHARNESS_MODEL")
+    codex_model="$(python3 /opt/vulnharness/codex_model.py \
+        "$VULNHARNESS_MODEL" "$CODEX_HOME/config.toml")"
+    args+=(-m "$codex_model")
 fi
 if [ -n "${VULNHARNESS_EFFORT:-}" ]; then
     args+=(-c "model_reasoning_effort=$(toml_string "$VULNHARNESS_EFFORT")")
 fi
 
 command_file="$VULNHARNESS_RUNTIME_DIR/command.sh"
-if [ -n "$task" ]; then
+if [ "$resume_existing" -eq 1 ]; then
+    {
+        printf '#!/usr/bin/env bash\nset -euo pipefail\nexport CODEX_HOME=%q\ncd %q\nexec' \
+            "$CODEX_HOME" "$WORKSPACE_ROOT"
+        for arg in "${args[@]}"; do
+            printf ' %q' "$arg"
+        done
+        printf ' resume --last\n'
+    } > "$command_file"
+elif [ -n "$task" ]; then
     prompt_file="$VULNHARNESS_RUNTIME_DIR/initial-prompt.md"
     printf '%s\n' "$task" > "$prompt_file"
     {
@@ -60,6 +79,9 @@ else
     } > "$command_file"
 fi
 chmod +x "$command_file"
+
+mkdir -p "$trajectory_dir"
+: > "$resume_marker"
 
 write_back_secrets() {
     local secrets="/run/vulnharness/secrets"
@@ -89,7 +111,7 @@ bash $(printf '%q' "$command_file")
 status=\$?
 echo
 echo "[vulnharness] first turn exited \$status. This pane keeps the output."
-echo "[vulnharness] continue: codex resume --last"
+echo "[vulnharness] continue in this session: codex resume --last"
 exec bash
 EOF
 chmod +x "$stay_file"

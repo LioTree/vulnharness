@@ -58,6 +58,48 @@ class SaveAndFetchTest(unittest.TestCase):
             self.assertEqual(code, 3)
             self.assertFalse(list((home / "engine").glob("*/docker-compose.yaml")))
 
+    def test_fetch_is_refused_before_touching_a_live_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            target = root / "src"
+            target.mkdir()
+            write_profile(home)
+            self.assertEqual(
+                main(
+                    [
+                        "up",
+                        "--home",
+                        str(home),
+                        "--target",
+                        str(target),
+                        "--run-id",
+                        "live",
+                        "--no-start",
+                    ]
+                ),
+                0,
+            )
+            marker = root / "fetch-ran"
+            script = root / "fetch.sh"
+            script.write_text(f"touch {marker}\n", encoding="utf-8")
+            with patch("cli.main.run_container_names", return_value=["vh-src-live"]):
+                with self.assertRaises(SystemExit) as cm:
+                    main(
+                        [
+                            "up",
+                            "--home",
+                            str(home),
+                            "--target",
+                            str(target),
+                            "--fetch",
+                            str(script),
+                            "--no-start",
+                        ]
+                    )
+            self.assertIn("refusing --fetch", str(cm.exception))
+            self.assertFalse(marker.exists())
+
     def test_save_packs_trajectory_and_skips_empty_artifacts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

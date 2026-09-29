@@ -16,6 +16,14 @@ if [ -n "${VULNHARNESS_PROMPT_FILE:-}" ] && [ -f "$VULNHARNESS_PROMPT_FILE" ]; t
     task="$(cat "$VULNHARNESS_PROMPT_FILE")"
 fi
 
+trajectory_dir="/var/lib/vulnharness/trajectory"
+resume_marker="${trajectory_dir}/.vulnharness-initial-prompt-started"
+resume_existing=0
+if [ -e "$resume_marker" ]; then
+    resume_existing=1
+    task=""
+fi
+
 mkdir -p "$VULNHARNESS_RUNTIME_DIR" "$XDG_CACHE_HOME"
 
 model_args=()
@@ -35,7 +43,13 @@ command_file="$VULNHARNESS_RUNTIME_DIR/command.sh"
     printf 'export XDG_CACHE_HOME=%q\n' "$XDG_CACHE_HOME"
     printf 'export OPENCODE_DISABLE_AUTOUPDATE=1\n'
     printf 'cd %q\n' "$WORKSPACE_ROOT"
-    if [ -n "$task" ]; then
+    if [ "$resume_existing" -eq 1 ]; then
+        printf 'exec opencode --continue --pure --auto'
+        for arg in "${model_args[@]}"; do
+            printf ' %q' "$arg"
+        done
+        printf ' %q\n' "$WORKSPACE_ROOT"
+    elif [ -n "$task" ]; then
         printf 'exec opencode run --pure --auto --dir %q' "$WORKSPACE_ROOT"
         for arg in "${model_args[@]}"; do
             printf ' %q' "$arg"
@@ -50,6 +64,9 @@ command_file="$VULNHARNESS_RUNTIME_DIR/command.sh"
     fi
 } > "$command_file"
 chmod +x "$command_file"
+
+mkdir -p "$trajectory_dir"
+: > "$resume_marker"
 
 write_back_secrets() {
     local secrets="/run/vulnharness/secrets"
@@ -79,7 +96,7 @@ bash $(printf '%q' "$command_file")
 status=\$?
 echo
 echo "[vulnharness] first turn exited \$status. This pane keeps the output."
-echo "[vulnharness] continue: opencode run --continue"
+echo "[vulnharness] continue in this session: opencode --continue"
 exec bash
 EOF
 chmod +x "$stay_file"
@@ -99,7 +116,7 @@ trap write_back_secrets EXIT
 while true; do
     if ! tmux has-session -t "$VULNHARNESS_TMUX_SESSION" 2>/dev/null; then
         tmux new-session -d -s "$VULNHARNESS_TMUX_SESSION" -c "$WORKSPACE_ROOT" \
-            "export XDG_CONFIG_HOME='$XDG_CONFIG_HOME' XDG_DATA_HOME='$XDG_DATA_HOME' XDG_STATE_HOME='$XDG_STATE_HOME' XDG_CACHE_HOME='$XDG_CACHE_HOME' OPENCODE_DISABLE_AUTOUPDATE=1; cd '$WORKSPACE_ROOT'; opencode run --continue --pure --auto --dir '$WORKSPACE_ROOT' || exec bash"
+            "export XDG_CONFIG_HOME='$XDG_CONFIG_HOME' XDG_DATA_HOME='$XDG_DATA_HOME' XDG_STATE_HOME='$XDG_STATE_HOME' XDG_CACHE_HOME='$XDG_CACHE_HOME' OPENCODE_DISABLE_AUTOUPDATE=1; cd '$WORKSPACE_ROOT'; opencode --continue --pure --auto '$WORKSPACE_ROOT' || exec bash"
     fi
     sleep 2
 done

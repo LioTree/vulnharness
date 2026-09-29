@@ -8,4 +8,5 @@ RUN npm config set registry "$NPM_REGISTRY" \
 
 COPY launch.sh /opt/vulnharness/launch.sh
 COPY harness.json /opt/vulnharness/harness.json
-RUN chmod +x /opt/vulnharness/launch.sh
+COPY model.py /opt/vulnharness/codex_model.py
+RUN chmod +x /opt/vulnharness/launch.sh /opt/vulnharness/codex_model.py
