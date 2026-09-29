@@ -8,6 +8,7 @@ import tarfile
 from pathlib import Path
 
 from cli.condition import FILE_ORDER, read_condition
+from cli.experiment import V2_FILES, is_v2_condition, read_condition_v2
 from cli.run_store import RunRef
 
 LFS_PATTERNS = (
@@ -65,7 +66,9 @@ def save_catalog(
         raise SystemExit("error: catalog directory must not be the source tree or inside it")
     if not condition_dir.is_dir():
         raise SystemExit(f"error: condition directory not found: {condition_dir}")
-    files = read_condition(condition_dir)
+    v2 = is_v2_condition(condition_dir)
+    files = read_condition_v2(condition_dir) if v2 else read_condition(condition_dir)
+    file_order = V2_FILES if v2 else FILE_ORDER
     creating = not vuln_dir.exists()
     if creating:
         if readme is None:
@@ -87,12 +90,12 @@ def save_catalog(
 
     task_dir = vuln_dir / "tasks" / condition_dir.name
     if task_dir.is_dir():
-        current = read_condition(task_dir)
+        current = read_condition_v2(task_dir) if v2 else read_condition(task_dir)
         if current != files:
             raise SystemExit(f"error: {task_dir} exists but its condition files differ")
     else:
         task_dir.mkdir(parents=True)
-        for name in FILE_ORDER:
+        for name in file_order:
             (task_dir / name).write_text(files[name], encoding="utf-8")
 
     catalog_run = task_dir / "runs" / ref.run_id
@@ -105,6 +108,13 @@ def save_catalog(
     skills_digest = ref.run_dir / "skills.digest"
     if skills_digest.is_file() and skills_digest.stat().st_size:
         shutil.copyfile(skills_digest, catalog_run / "skills.digest")
+    provenance = ref.run_dir / "provenance.json"
+    if provenance.is_file():
+        shutil.copyfile(provenance, catalog_run / "provenance.json")
+    for extra in ("experiment-public.json", "acp-status.json", "acp-session.json"):
+        source = ref.run_dir / extra
+        if source.is_file():
+            shutil.copyfile(source, catalog_run / extra)
     pack_tree(ref.run_dir / "trajectory", catalog_run / "trajectory.tar.gz")
     pack_tree(ref.run_dir / "artifacts", catalog_run / "artifacts.tar.gz")
     note = ensure_lfs_attributes(vuln_dir)

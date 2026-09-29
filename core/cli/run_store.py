@@ -20,6 +20,11 @@ def utc_tag() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
+def utc_tag_precise() -> str:
+    """Use a higher-resolution UTC timestamp only when a second is occupied."""
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+
+
 def validate_tag(tag: str) -> str:
     t = (tag or "").strip()
     if not t or not TAG_RE.match(t):
@@ -281,12 +286,36 @@ def resolve_run_ref(
         return run_ref_from_record(home, prev, target=target)
 
     rid = new_run_id(run_id)
-    project = project_name(label, rid)
-    if condition_id:
-        dest = condition_run_dir(home, tid, condition_id, rid)
+
+    def destination(candidate: str) -> Path:
+        if condition_id:
+            return condition_run_dir(home, tid, condition_id, candidate)
+        return default_run_dir(home, tid, candidate)
+
+    if run_id is None:
+        # Keep ordinary IDs compact, but use a higher-resolution UTC timestamp
+        # on a collision. A numeric suffix is not a timestamp and can make two
+        # simultaneous harness starts look like one run.
+        bucket = home.load_index().get("runs", {}).get(tid, {})
+        if not isinstance(bucket, dict):
+            bucket = {}
+
+        while True:
+            dest = destination(rid)
+            if rid in bucket:
+                rid = utc_tag_precise()
+                continue
+            try:
+                # Reserve atomically so parallel `up` calls cannot choose the
+                # same run directory between a check and its creation.
+                dest.mkdir(parents=True, exist_ok=False)
+                break
+            except FileExistsError:
+                rid = utc_tag_precise()
     else:
-        dest = default_run_dir(home, tid, rid)
-    dest.mkdir(parents=True, exist_ok=True)
+        dest = destination(rid)
+        dest.mkdir(parents=True, exist_ok=True)
+    project = project_name(label, rid)
     return RunRef(
         target=target,
         target_id=tid,

@@ -1,12 +1,12 @@
 {
   "id": "opencode",
   "version": "1.18.32",
+  "contract": "v2",
   "effort": true,
   "skills_container": "",
-  "files": [
-    {"name": "auth.json", "path": "/root/.local/share/opencode/auth.json"},
-    {"name": "opencode.json", "path": "/root/.config/opencode/opencode.json"}
-  ],
+  "acp": {"command": ["opencode", "acp", "--pure", "--log-level", "ERROR"]},
+  "credentials": [{"name": "auth.json", "writeback": []}],
+  "files": [],
   "traces": [
     {"name": "opencode-storage", "path": "/root/.local/share/opencode/storage"},
     {"name": "opencode-tool-output", "path": "/root/.local/share/opencode/tool-output"},

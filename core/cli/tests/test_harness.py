@@ -38,7 +38,16 @@ class HarnessContractTest(unittest.TestCase):
             data = json.loads((root / name / "harness.json").read_text(encoding="utf-8"))
             manifest = parse_manifest(data)
             self.assertEqual(manifest.id, name)
-            self.assertTrue(manifest.skills_container)
+            self.assertEqual(manifest.contract, "v2")
+            self.assertEqual(manifest.files, ())
+            self.assertTrue(manifest.credentials)
+            self.assertIsNotNone(manifest.acp)
+            # OpenCode already reads the generic /root/.agents/skills volume;
+            # the host's additional bind is the single skills link it needs.
+            if name == "opencode":
+                self.assertEqual(manifest.skills_container, "")
+            else:
+                self.assertTrue(manifest.skills_container)
             self.assertTrue(manifest.traces)
 
     def test_apply_contract_links_skills_and_traces(self) -> None:

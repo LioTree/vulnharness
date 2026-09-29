@@ -1,13 +1,12 @@
 {
   "id": "pi",
   "version": "0.85.1",
+  "contract": "v2",
   "effort": true,
   "skills_container": "/root/.pi/agent/skills",
-  "files": [
-    {"name": "auth.json", "path": "/root/.pi/agent/auth.json"},
-    {"name": "models.json", "path": "/root/.pi/agent/models.json"},
-    {"name": "web-search.json", "path": "/root/.pi/web-search.json"}
-  ],
+  "acp": {"command": ["python3", "-m", "cli.adapters.pi_acp"]},
+  "credentials": [{"name": "auth.json", "writeback": []}],
+  "files": [],
   "traces": [
     {"name": "pi-sessions", "path": "/root/.pi/agent/sessions"},
     {"name": "pi-teams", "path": "/root/.pi/teams"},

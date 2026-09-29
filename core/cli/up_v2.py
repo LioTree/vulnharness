@@ -1,0 +1,114 @@
+"""Prepare a v2 run. The image adapter compiles native config; the host does not mount it."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import shutil
+from pathlib import Path
+from typing import Any
+
+from cli.experiment import (
+    SCHEMA,
+    ExperimentError,
+    condition_bodies_v2,
+    condition_id_v2,
+    load_providers,
+    models_document,
+    parse_role,
+    pin_mcp,
+    reject_behavior,
+)
+from cli.home import Home
+
+
+def assemble_experiment(
+    *,
+    image: str,
+    model: str,
+    effort: str,
+    roles: list[str],
+    mcp: dict[str, Any],
+    providers: dict[str, Any],
+    behavior: Any = None,
+) -> tuple[dict[str, Any], dict[str, str]]:
+    reject_behavior(behavior)
+    role_map = {}
+    for spec in roles:
+        name, role = parse_role(spec)
+        if name in role_map:
+            raise ExperimentError(f"duplicate role {name}")
+        role_map[name] = role
+    models = models_document(model, effort, role_map)
+    provider = models["main"]["id"].partition("/")[0]
+    if provider not in providers:
+        raise ExperimentError(f"provider {provider!r} is not in the provider transport")
+    pinned = pin_mcp(mcp)
+    experiment = {
+        "schema": SCHEMA,
+        "image": image,
+        "models": models,
+        "mcp": pinned,
+        "providers": {provider: providers[provider]},
+    }
+    return experiment, models
+
+
+def stage_mcp(document: dict[str, Any], dest: Path) -> dict[str, Any]:
+    """Copy pinned server scripts into dest and rewrite args to the container mount."""
+    dest.mkdir(parents=True, exist_ok=True)
+    servers = []
+    for server in document.get("servers") or []:
+        item = dict(server)
+        content = item.pop("content_path", None)
+        if content:
+            source = Path(content).expanduser().resolve()
+            if not source.is_file():
+                raise ExperimentError(f"MCP content not found: {source}")
+            target_name = source.name
+            shutil.copyfile(source, dest / target_name)
+            digest = hashlib.sha256((dest / target_name).read_bytes()).hexdigest()
+            item["content_sha256"] = digest
+            item["args"] = [f"/run/vulnharness/mcp/{target_name}"]
+            item["command"] = item.get("command") or "python3"
+        servers.append(item)
+    return pin_mcp({"servers": servers})
+
+
+def provider_path(home: Home) -> Path:
+    return home.root / "providers.json"
+
+
+def load_home_providers(home: Home) -> dict[str, Any]:
+    return load_providers(provider_path(home))
+
+
+def v2_files(
+    *,
+    image: str,
+    models: dict[str, Any],
+    prompt: str,
+    skills: str,
+    mcp: dict[str, Any],
+) -> tuple[dict[str, str], str]:
+    files = condition_bodies_v2(
+        image=image, models=models, prompt=prompt, skills=skills, mcp=mcp
+    )
+    return files, condition_id_v2(files)
+
+
+def public_experiment(experiment: dict[str, Any]) -> dict[str, Any]:
+    """Run record without credential material. Provider endpoint is not a condition factor."""
+    return {
+        "schema": experiment["schema"],
+        "image": experiment["image"],
+        "models": experiment["models"],
+        "mcp": experiment["mcp"],
+        "providers": experiment.get("providers") or {},
+        "behavior": "image-native-not-a-condition-factor",
+        "condition_note": "provider endpoint is recorded on the run and is not part of the condition hash",
+    }
+
+
+def dump_experiment(path: Path, experiment: dict[str, Any]) -> None:
+    path.write_text(json.dumps(experiment, indent=2) + "\n", encoding="utf-8")

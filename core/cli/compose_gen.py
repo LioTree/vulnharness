@@ -135,6 +135,8 @@ def render_compose(
     config: dict[str, Any] | None = None,
     model: str | None = None,
     effort: str | None = None,
+    experiment_file: Path | None = None,
+    mcp_dir: Path | None = None,
 ) -> str:
     cfg = config or home.load_config()
     runtime = str(cfg.get("runtime") or "sysbox-runc")
@@ -193,6 +195,24 @@ def render_compose(
                 create_host_path=False,
             )
         )
+    if experiment_file is not None:
+        lines.append(
+            _bind(
+                experiment_file,
+                "/run/vulnharness/experiment.json",
+                read_only=True,
+                create_host_path=False,
+            )
+        )
+    if mcp_dir is not None:
+        lines.append(
+            _bind(
+                mcp_dir,
+                "/run/vulnharness/mcp",
+                read_only=True,
+                create_host_path=False,
+            )
+        )
     for mount in extra:
         lines.append(
             _bind(mount.source, mount.target, read_only=mount.read_only, create_host_path=False)
@@ -230,6 +250,8 @@ def write_compose(
     config: dict | None = None,
     model: str | None = None,
     effort: str | None = None,
+    experiment_file: Path | None = None,
+    mcp_dir: Path | None = None,
 ) -> Path:
     ref.engine_dir.mkdir(parents=True, exist_ok=True)
     ref.run_dir.mkdir(parents=True, exist_ok=True)
@@ -254,6 +276,8 @@ def write_compose(
         config=config,
         model=model,
         effort=effort,
+        experiment_file=experiment_file,
+        mcp_dir=mcp_dir,
     )
     ref.compose_file.write_text(rendered, encoding="utf-8")
     return ref.compose_file

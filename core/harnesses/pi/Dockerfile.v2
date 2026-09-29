@@ -1,0 +1,8 @@
+FROM vulnharness-pi:0.85.1
+ENV PYTHONPATH=/opt/vulnharness
+COPY cli /opt/vulnharness/cli
+COPY harnesses/launch-v2.sh /opt/vulnharness/launch.sh
+COPY harnesses/pi/harness.json /opt/vulnharness/harness.json
+COPY base/apply_contract.py /opt/vulnharness/apply_contract.py
+COPY harnesses/pi/pi-mcp-extension.mjs /opt/vulnharness/pi-mcp-extension.mjs
+RUN chmod +x /opt/vulnharness/launch.sh

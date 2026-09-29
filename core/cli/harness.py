@@ -34,6 +34,17 @@ class HarnessTrace:
 
 
 @dataclass(frozen=True)
+class CredentialSpec:
+    name: str
+    writeback: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class AcpSpec:
+    command: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class HarnessManifest:
     id: str
     files: tuple[HarnessFile, ...]
@@ -41,9 +52,14 @@ class HarnessManifest:
     version: str = ""
     skills_container: str = ""
     traces: tuple[HarnessTrace, ...] = ()
+    contract: str = "v1"
+    credentials: tuple[CredentialSpec, ...] = ()
+    acp: AcpSpec | None = None
 
     @property
     def requires(self) -> tuple[str, ...]:
+        if self.contract == "v2":
+            return tuple(item.name for item in self.credentials)
         return tuple(item.name for item in self.files)
 
 
@@ -123,6 +139,37 @@ def parse_manifest(data: Any) -> HarnessManifest:
     effort = data.get("effort", False)
     if not isinstance(effort, bool):
         raise ValueError("harness.json effort must be a boolean")
+    contract = str(data.get("contract") or "v1")
+    if contract not in {"v1", "v2"}:
+        raise ValueError(f"harness.json contract must be v1 or v2: {contract!r}")
+    credentials: list[CredentialSpec] = []
+    raw_credentials = data.get("credentials", [])
+    if not isinstance(raw_credentials, list):
+        raise ValueError("harness.json credentials must be a list")
+    for item in raw_credentials:
+        if not isinstance(item, dict):
+            raise ValueError("harness.json credentials entries must be objects")
+        name = _file_name(str(item.get("name") or ""))
+        writeback = item.get("writeback") or []
+        if not isinstance(writeback, list) or any(not isinstance(field, str) for field in writeback):
+            raise ValueError(f"credential {name} writeback must be a list of fields")
+        credentials.append(CredentialSpec(name=name, writeback=tuple(writeback)))
+    acp = None
+    raw_acp = data.get("acp")
+    if raw_acp is not None:
+        if not isinstance(raw_acp, dict) or not isinstance(raw_acp.get("command"), list):
+            raise ValueError("harness.json acp.command must be a list")
+        command = tuple(str(part) for part in raw_acp["command"])
+        if not command or any(not part or any(ord(char) < 32 for char in part) for part in command):
+            raise ValueError("harness.json acp.command is empty or unsafe")
+        acp = AcpSpec(command=command)
+    if contract == "v2":
+        if files:
+            raise ValueError("v2 harness.json must not mount host behavior files")
+        if not credentials:
+            raise ValueError("v2 harness.json needs credentials")
+        if acp is None:
+            raise ValueError("v2 harness.json needs an acp command")
     return HarnessManifest(
         id=harness_id,
         files=tuple(files),
@@ -130,6 +177,9 @@ def parse_manifest(data: Any) -> HarnessManifest:
         version=version,
         skills_container=skills,
         traces=tuple(traces),
+        contract=contract,
+        credentials=tuple(credentials),
+        acp=acp,
     )
 
 

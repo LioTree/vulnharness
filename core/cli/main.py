@@ -11,6 +11,7 @@ import json
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from cli.condition import (
@@ -19,6 +20,15 @@ from cli.condition import (
     read_condition,
     skill_records,
     write_condition,
+)
+from cli.experiment import read_condition_v2, write_condition_v2
+from cli.up_v2 import (
+    assemble_experiment,
+    dump_experiment,
+    load_home_providers,
+    public_experiment,
+    stage_mcp,
+    v2_files,
 )
 from cli.compose_gen import (
     ExtraMount,
@@ -29,6 +39,7 @@ from cli.compose_gen import (
 )
 from cli.harness import read_manifest
 from cli.home import Home, default_home
+from cli.provenance import run_provenance
 from cli.run_store import (
     RunRef,
     iter_runs,
@@ -45,6 +56,19 @@ from cli.skills_lock import discover_skills, write_skills_lock
 GROK_OAUTH_NAMES = frozenset({"grok-oauth", "vulnharness-grok-oauth"})
 DEFAULT_SERVICE = "vulnharness"
 DEFAULT_EXEC = ("tmux", "attach", "-t", "vulnharness")
+COMPOSE_SUBCOMMANDS = frozenset(
+    {"build", "config", "cp", "create", "down", "exec", "images", "kill", "logs", "pause", "ps", "pull", "push", "restart", "rm", "run", "start", "stop", "top", "unpause", "up", "wait"}
+)
+
+
+def has_compose_project_flag(args: tuple[str, ...]) -> bool:
+    """Check global compose options only, not arguments passed to a container."""
+    for arg in args:
+        if arg in COMPOSE_SUBCOMMANDS:
+            return False
+        if arg in {"-p", "--project-name"} or arg.startswith("--project-name="):
+            return True
+    return False
 
 
 def home_from_args(args: argparse.Namespace) -> Home:
@@ -65,7 +89,7 @@ def is_grok_oauth_name(name: str) -> bool:
 def compose_run(
     ref: RunRef, *args: str, check: bool = True
 ) -> subprocess.CompletedProcess[str]:
-    if "-p" in args or "--project-name" in args:
+    if has_compose_project_flag(args):
         raise SystemExit("error: docker compose -p is forbidden")
     cmd = ["docker", "compose", "-f", str(ref.compose_file), *args]
     proc = subprocess.run(cmd, cwd=ref.engine_dir, text=True)
@@ -190,6 +214,11 @@ def resolve_up_ref(
             condition_id=condition,
         )
     if condition:
+        if not fresh:
+            previous = last_run(home, tid)
+            if previous and previous.get("condition") == condition:
+                explicit = Path(args.target).resolve() if args.target else None
+                return run_ref_from_record(home, previous, target=explicit)
         for rec in iter_runs(home, tid):
             if rec.get("condition") == condition:
                 explicit = Path(args.target).resolve() if args.target else None
@@ -285,6 +314,22 @@ def run_fetch(script: Path, target: Path) -> None:
     return proc.returncode
 
 
+def refuse_fetch_with_live_run(home: Home, tid: str) -> None:
+    """Do not let a host fetch mutate a source tree visible to a live run."""
+    live: list[str] = []
+    for record in iter_runs(home, tid):
+        ref = run_ref_from_record(home, record)
+        containers = run_container_names(ref)
+        if containers:
+            live.extend(containers)
+    if live:
+        raise SystemExit(
+            "error: refusing --fetch while this target has a running container: "
+            + ", ".join(live)
+            + "; stop the run first"
+        )
+
+
 def image_digest(image: str) -> str:
     proc = subprocess.run(
         ["docker", "image", "inspect", "--format", "{{.Id}}", image],
@@ -294,6 +339,229 @@ def image_digest(image: str) -> str:
     if proc.returncode != 0:
         return ""
     return proc.stdout.strip()
+
+
+def _wait_acp(status_path: Path, timeout: int = 180) -> dict:
+    import time
+
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if status_path.is_file():
+            data = json.loads(status_path.read_text(encoding="utf-8"))
+            if data.get("phase") in {"prompt-started", "resumed", "error", "prompt-finished"}:
+                return data
+        time.sleep(0.5)
+    raise SystemExit(f"error: ACP verification did not finish; see {status_path}")
+
+
+def cmd_up_v2(
+    args: argparse.Namespace,
+    *,
+    home: Home,
+    target: Path,
+    tid: str,
+    cfg: dict,
+    frozen: dict,
+    harness: str,
+    image: str,
+    manifest,
+    prev: dict,
+) -> int:
+    if manifest.acp is None:
+        raise SystemExit(f"error: {image} has no ACP command")
+    model = (args.model or "").strip() or str(prev.get("model") or "").strip()
+    effort = resolve_effort(args, prev) or ""
+    if not model or not effort:
+        raise SystemExit("error: v2 requires --model provider/model and --effort")
+    roles = list(getattr(args, "role", None) or [])
+    if getattr(args, "mcp_file", None):
+        mcp_input = json.loads(Path(args.mcp_file).read_text(encoding="utf-8"))
+    else:
+        mcp_input = {"servers": []}
+    providers = load_home_providers(home)
+    experiment, models = assemble_experiment(
+        image=image,
+        model=model,
+        effort=effort,
+        roles=roles,
+        mcp=mcp_input,
+        providers=providers,
+    )
+    require_secrets(home, manifest.id, manifest.requires)
+    checkouts = home.ensure_skill_checkouts({"skills": frozen.get("skills") or []})
+    prompt = prompt_from_args(args, prev)
+    skill_text, skill_digest = skill_records(checkouts)
+    fetch = getattr(args, "fetch", None)
+    if fetch:
+        refuse_fetch_with_live_run(home, tid)
+        code = run_fetch(Path(fetch), target)
+        if code:
+            return code
+    # Stage once to hash script bytes. The container mount is copied under the run engine after the ref exists.
+    with tempfile.TemporaryDirectory() as tmp_mcp:
+        pinned = stage_mcp(mcp_input, Path(tmp_mcp)) if mcp_input.get("servers") else {"servers": []}
+    experiment["mcp"] = pinned
+    files, cond = v2_files(
+        image=image, models=models, prompt=prompt, skills=skill_text, mcp=pinned
+    )
+    ref = resolve_up_ref(home, args, condition=cond)
+    running = run_container_names(ref)
+    if running and (ref.run_dir / "acp-status.json").is_file():
+        print(f"[ok] already up {ref.project} ({', '.join(running)})", file=sys.stderr)
+        print(f"[ok] run {ref.run_dir}", file=sys.stderr)
+        return 0
+    task_dir = ref.run_dir.parent.parent
+    if (task_dir / "schema").is_file():
+        if read_condition_v2(task_dir) != files:
+            raise SystemExit(f"error: {task_dir} v2 condition files do not match this run")
+    else:
+        write_condition_v2(task_dir, files)
+    if fetch:
+        shutil.copyfile(Path(fetch).expanduser().resolve(), ref.run_dir / "fetch.sh")
+    digest = image_digest(image)
+    if digest:
+        (ref.run_dir / "image.digest").write_text(digest + "\n", encoding="utf-8")
+    if skill_digest:
+        (ref.run_dir / "skills.digest").write_text(skill_digest, encoding="utf-8")
+    ref.engine_dir.mkdir(parents=True, exist_ok=True)
+    mcp_dir = None
+    if pinned.get("servers"):
+        mcp_dir = ref.engine_dir / "mcp"
+        # Do not replace a directory that a live container already has mounted.
+        if mcp_dir.exists() and not running:
+            shutil.rmtree(mcp_dir)
+        if not (mcp_dir / "probe.py").is_file() and not running:
+            stage_mcp(mcp_input, mcp_dir)
+    dump_experiment(ref.engine_dir / "experiment.json", experiment)
+    (ref.run_dir / "experiment-public.json").write_text(
+        json.dumps(public_experiment(experiment), indent=2) + "\n", encoding="utf-8"
+    )
+    provenance = run_provenance(
+        target=target,
+        image=image,
+        image_id=digest,
+        harness_id=manifest.id,
+        harness_version=manifest.version,
+        profile=home.profile_dir(manifest.id),
+        files=manifest.credentials,
+        model=model,
+        effort=effort,
+        runtime=str(cfg.get("runtime") or ""),
+        extra_hosts=[str(item) for item in (cfg.get("extra_hosts") or [])],
+        fetch_used=bool(fetch),
+    )
+    provenance["schema_version"] = 2
+    provenance["condition_schema"] = "vulnharness.experiment/v2"
+    provenance["behavior"] = "image-native-not-a-condition-factor"
+    provenance["models"] = models
+    (ref.run_dir / "provenance.json").write_text(
+        json.dumps(provenance, indent=2) + "\n", encoding="utf-8"
+    )
+    extras = extra_mounts_for_up(home, args, ref)
+    cfg_n = len(mounts_from_config(home, cfg))
+    write_compose(
+        home,
+        ref,
+        image=image,
+        profile=home.profile_dir(manifest.id),
+        skill_checkouts=checkouts,
+        files=(),
+        task=prompt.strip() or None,
+        mounts=extras,
+        config=cfg,
+        model=model,
+        effort=effort,
+        experiment_file=ref.engine_dir / "experiment.json",
+        mcp_dir=mcp_dir,
+    )
+    record_run(
+        home,
+        ref,
+        extra_mounts=[m.as_record() for m in extras[cfg_n:]],
+        model=model,
+        effort=effort,
+        harness=harness,
+        image=image,
+        condition=cond,
+        prompt=prompt or None,
+    )
+    write_skills_lock(
+        ref.run_dir / "skills.lock.json",
+        [
+            item
+            for checkout in checkouts
+            for item in discover_skills(checkout, kind="runtime")
+        ],
+    )
+    print(f"[ok] v2 condition {cond}", file=sys.stderr)
+    print(f"[ok] project {ref.project}", file=sys.stderr)
+    print(f"[ok] run     {ref.run_dir}", file=sys.stderr)
+    if args.no_start:
+        return 0
+    compose_run(ref, "up", "-d")
+    import time
+
+    ready_ok = False
+    for _ in range(90):
+        ready = subprocess.run(
+            ["docker", "exec", ref.project, "test", "-f", "/var/lib/vulnharness/trajectory/.vulnharness-v2-ready"],
+            capture_output=True,
+            text=True,
+        )
+        if ready.returncode == 0:
+            ready_ok = True
+            break
+        time.sleep(1)
+    if not ready_ok:
+        logs = subprocess.run(
+            ["docker", "logs", "--tail", "80", ref.project],
+            capture_output=True,
+            text=True,
+        )
+        detail = (logs.stdout or logs.stderr or "").strip()
+        raise SystemExit(f"error: {ref.project} did not become v2-ready\n{detail}")
+    status_path = ref.run_dir / "acp-status.json"
+    if status_path.exists() and not (running and not args.fresh):
+        status_path.unlink()
+    log_path = ref.run_dir / "acp-driver.log"
+    driver = [
+        sys.executable,
+        "-m",
+        "cli.acp_driver",
+        "--container",
+        ref.project,
+        "--experiment",
+        str(ref.engine_dir / "experiment.json"),
+        "--run-dir",
+        str(ref.run_dir),
+        "--prompt",
+        str(ref.engine_dir / "prompt.md"),
+        "--mcp-log",
+        str(ref.run_dir / "trajectory" / "mcp-probe.jsonl"),
+        "--command-json",
+        json.dumps(list(manifest.acp.command)),
+    ]
+    if (ref.run_dir / "acp-session.json").is_file() and not args.fresh:
+        driver.append("--resume")
+    if getattr(args, "verify_only", False):
+        driver.append("--verify-only")
+    log_handle = log_path.open("a", encoding="utf-8")
+    subprocess.Popen(
+        driver,
+        cwd=Path(__file__).resolve().parent.parent,
+        stdout=log_handle,
+        stderr=log_handle,
+        start_new_session=True,
+    )
+    status = _wait_acp(status_path)
+    if status.get("phase") == "error" or not status.get("verified"):
+        raise SystemExit(f"error: ACP verification failed: {status.get('error')}")
+    print(
+        f"[ok] ACP verified model={status.get('model')} effort={status.get('effort')} "
+        f"mcp={status.get('mcp_tools')}",
+        file=sys.stderr,
+    )
+    return 0
 
 
 def cmd_up(args: argparse.Namespace) -> int:
@@ -312,13 +580,28 @@ def cmd_up(args: argparse.Namespace) -> int:
         "extra_hosts": frozen.get("extra_hosts", cfg.get("extra_hosts")),
         "mounts": frozen.get("mounts", cfg.get("mounts")),
     }
-    prev = {} if args.fresh else (last_run(home, tid) or {})
+    # --new opens another run, not another condition. Keep the previous
+    # condition's defaults unless the caller explicitly changes a factor.
+    prev = last_run(home, tid) or {}
     harness = home.resolve_harness_name(
         getattr(args, "harness", None),
         previous=str(prev.get("harness") or "") or None,
     )
     image = home.harnesses(cfg)[harness]
     manifest = read_manifest(image)
+    if manifest.contract == "v2":
+        return cmd_up_v2(
+            args,
+            home=home,
+            target=target,
+            tid=tid,
+            cfg=cfg,
+            frozen=frozen,
+            harness=harness,
+            image=image,
+            manifest=manifest,
+            prev=prev,
+        )
     model = (args.model or "").strip() or str(prev.get("model") or "").strip()
     effort = resolve_effort(args, prev) or ""
     if effort and not manifest.effort:
@@ -337,6 +620,7 @@ def cmd_up(args: argparse.Namespace) -> int:
     cond = condition_id(bodies)
     fetch = getattr(args, "fetch", None)
     if fetch:
+        refuse_fetch_with_live_run(home, tid)
         code = run_fetch(Path(fetch), target)
         if code:
             return code
@@ -360,6 +644,23 @@ def cmd_up(args: argparse.Namespace) -> int:
         (ref.run_dir / "image.digest").write_text(digest + "\n", encoding="utf-8")
     if skill_digest:
         (ref.run_dir / "skills.digest").write_text(skill_digest, encoding="utf-8")
+    provenance = run_provenance(
+        target=target,
+        image=image,
+        image_id=digest,
+        harness_id=manifest.id,
+        harness_version=manifest.version,
+        profile=home.profile_dir(manifest.id),
+        files=manifest.files,
+        model=model,
+        effort=effort,
+        runtime=str(cfg.get("runtime") or ""),
+        extra_hosts=[str(item) for item in (cfg.get("extra_hosts") or [])],
+        fetch_used=bool(fetch),
+    )
+    (ref.run_dir / "provenance.json").write_text(
+        json.dumps(provenance, indent=2) + "\n", encoding="utf-8"
+    )
     task = prompt.strip() or None
     extras = extra_mounts_for_up(home, args, ref)
     cfg_n = len(mounts_from_config(home, cfg))
@@ -573,6 +874,22 @@ def build_parser() -> argparse.ArgumentParser:
         "--thinking",
         default=None,
         help="alias for --effort",
+    )
+    up.add_argument(
+        "--role",
+        action="append",
+        default=[],
+        help="required child role as name=provider/model:effort; rejected if the adapter cannot pin it",
+    )
+    up.add_argument(
+        "--mcp-file",
+        default=None,
+        help="pinned MCP servers JSON; empty means no servers",
+    )
+    up.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="verify ACP model, effort, and MCP, then stop before the first prompt",
     )
     up.add_argument(
         "--no-start",

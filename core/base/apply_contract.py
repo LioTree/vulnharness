@@ -14,16 +14,22 @@ def _link(src: Path, dest: Path) -> None:
     if dest.is_symlink():
         dest.unlink()
     elif dest.is_dir():
-        if any(dest.iterdir()):
-            src.mkdir(parents=True, exist_ok=True)
-            for child in dest.iterdir():
-                target = src / child.name
-                if target.exists():
-                    continue
+        src.mkdir(parents=True, exist_ok=True)
+        for child in list(dest.iterdir()):
+            target = src / child.name
+            if not target.exists():
                 shutil.move(str(child), str(target))
-        dest.rmdir()
+        shutil.rmtree(dest)
     elif dest.exists():
-        raise SystemExit(f"error: {dest} exists and is not a directory or symlink")
+        # A restarted container can have a regular file where the trace link
+        # belongs. The trajectory copy is the durable session; link to it.
+        if src.exists():
+            dest.unlink()
+        elif dest.is_file():
+            src.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(dest), str(src))
+        else:
+            raise SystemExit(f"error: {dest} exists and is not a directory or symlink")
     dest.symlink_to(src)
 
 

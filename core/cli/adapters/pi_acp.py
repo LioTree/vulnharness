@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""ACP facade over pinned Pi --mode rpc. MCP tools are a real extension, not a stub."""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+from cli.adapters.jsonrpc import NdjsonRpc, RpcError
+from cli.experiment import split_model
+from cli.mcp_verify import McpVerificationError, verify_probe_log
+
+EXPERIMENT = Path("/run/vulnharness/experiment.json")
+SPEC = Path("/run/vulnharness/mcp-servers.json")
+REPORT = Path("/var/lib/vulnharness/trajectory/pi-mcp-tools.json")
+LOG = Path("/var/lib/vulnharness/trajectory/mcp-probe.jsonl")
+EXTENSION = Path("/opt/vulnharness/pi-mcp-extension.mjs")
+
+
+class PiRpc:
+    def __init__(self, proc: subprocess.Popen[str]) -> None:
+        self.proc = proc
+        assert proc.stdin and proc.stdout
+        self.stdin = proc.stdin
+        self.stdout = proc.stdout
+        self.next_id = 1
+
+    def command(self, payload: dict[str, Any]) -> dict[str, Any]:
+        request_id = str(self.next_id)
+        self.next_id += 1
+        payload = {**payload, "id": request_id}
+        self.stdin.write(json.dumps(payload) + "\n")
+        self.stdin.flush()
+        while True:
+            message = self.read()
+            if str(message.get("id")) == request_id and message.get("type") == "response":
+                if not message.get("success", True):
+                    raise RpcError(f"pi {payload.get('type')} failed: {message.get('error')}")
+                return message
+            if message.get("type") == "extension_ui_request":
+                raise RpcError("pi extension requested UI input; refusing to invent an answer")
+
+    def read(self) -> dict[str, Any]:
+        line = self.stdout.readline()
+        if not line:
+            raise RpcError("pi rpc closed stdout")
+        message = json.loads(line)
+        if not isinstance(message, dict):
+            raise RpcError("pi rpc sent a non-object")
+        return message
+
+
+def config_options(model_id: str, effort: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": "model",
+            "name": "Model",
+            "category": "model",
+            "type": "select",
+            "currentValue": model_id,
+            "options": [{"value": model_id, "name": model_id}],
+        },
+        {
+            "id": "effort",
+            "name": "Effort",
+            "category": "effort",
+            "type": "select",
+            "currentValue": effort,
+            "options": [{"value": effort, "name": effort}],
+        },
+    ]
+
+
+class PiAcp:
+    def __init__(self) -> None:
+        self.experiment = json.loads(EXPERIMENT.read_text(encoding="utf-8"))
+        self.main = self.experiment["models"]["main"]
+        self.provider, self.model = split_model(self.main["id"])
+        self.effort = self.main["effort"]
+        self.mcp = self.experiment.get("mcp") or {"servers": []}
+        self.proc: subprocess.Popen[str] | None = None
+        self.rpc: PiRpc | None = None
+        self.session_id = "pi-session"
+
+    def start(self) -> None:
+        SPEC.write_text(json.dumps(self.mcp) + "\n", encoding="utf-8")
+        if REPORT.exists():
+            REPORT.unlink()
+        command = [
+            "pi",
+            "--mode", "rpc",
+            "--approve",
+            "--name", "vulnharness",
+            "--model", self.main["id"],
+            "--thinking", self.effort,
+            "--models", self.main["id"],
+            "--session-dir", "/var/lib/vulnharness/trajectory/pi-sessions",
+            "--extension", str(EXTENSION),
+        ]
+        self.proc = subprocess.Popen(
+            command,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.rpc = PiRpc(self.proc)
+        self._verify_model()
+        self._verify_mcp()
+
+    def close(self) -> None:
+        if self.proc and self.proc.poll() is None:
+            self.proc.terminate()
+
+    def _verify_model(self) -> None:
+        assert self.rpc
+        response = self.rpc.command(
+            {"type": "set_model", "provider": self.provider, "modelId": self.model}
+        )
+        data = response.get("data") or {}
+        got_provider = str(data.get("provider") or "")
+        got_model = str(data.get("id") or data.get("modelId") or "")
+        if got_provider != self.provider or got_model != self.model:
+            raise RpcError(
+                f"pi effective model {got_provider}/{got_model} != {self.provider}/{self.model}"
+            )
+        self.rpc.command({"type": "set_thinking_level", "level": self.effort})
+        levels = self.rpc.command({"type": "get_available_thinking_levels"})
+        available = ((levels.get("data") or {}).get("levels") or [])
+        if self.effort not in available:
+            raise RpcError(f"pi does not advertise effort {self.effort}; levels={available}")
+
+    def _verify_mcp(self) -> None:
+        expected = self.mcp.get("servers") or []
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if REPORT.is_file():
+                report = json.loads(REPORT.read_text(encoding="utf-8"))
+                if report.get("error"):
+                    raise RpcError(f"pi MCP extension failed: {report['error']}")
+                break
+            time.sleep(0.2)
+        else:
+            raise RpcError("pi MCP extension did not report a connection")
+        if not expected:
+            return
+        report = json.loads(REPORT.read_text(encoding="utf-8"))
+        by_name = {item.get("name"): item for item in report.get("servers") or []}
+        for server in expected:
+            tools = by_name.get(server["name"], {}).get("tools") or []
+            names = {tool.get("name") for tool in tools}
+            wanted = {tool["name"] for tool in server.get("tools") or []}
+            if not wanted.issubset(names):
+                raise RpcError(f"pi MCP extension did not list {sorted(wanted)} for {server['name']}")
+            if any(item.get("name") == "VULNHARNESS_MCP_LOG" for item in server.get("env") or []):
+                verify_probe_log(LOG, server.get("tools") or [])
+
+    def prompt(self, text: str, emit) -> str:
+        assert self.rpc
+        self.rpc.command({"type": "prompt", "message": text})
+        while True:
+            message = self.rpc.read()
+            kind = message.get("type")
+            if kind == "message_update":
+                content = message.get("assistantMessageEvent") or message.get("message") or {}
+                delta = content.get("delta") or content.get("text") or ""
+                if isinstance(delta, str) and delta:
+                    emit(delta)
+            if kind == "agent_end":
+                if message.get("error"):
+                    return "refusal"
+                return "end_turn"
+            if kind == "extension_ui_request":
+                raise RpcError("pi requested UI input during the prompt")
+
+    def cancel(self) -> None:
+        if self.rpc:
+            self.rpc.command({"type": "abort"})
+
+
+def serve() -> int:
+    client = NdjsonRpc(sys.stdout, sys.stdin)
+    agent = PiAcp()
+    try:
+        while True:
+            message = client.read()
+            method = message.get("method")
+            request_id = message.get("id")
+            params = message.get("params") or {}
+            if method == "initialize":
+                client.send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "result": {
+                            "protocolVersion": 1,
+                            "agentCapabilities": {
+                                "loadSession": False,
+                                "promptCapabilities": {},
+                                "mcpCapabilities": {},
+                                "sessionCapabilities": {},
+                            },
+                            "agentInfo": {"name": "vulnharness-pi-acp", "version": "0.85.1"},
+                        },
+                    }
+                )
+                continue
+            if method == "session/new":
+                agent.start()
+                client.send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "result": {
+                            "sessionId": agent.session_id,
+                            "configOptions": config_options(agent.main["id"], agent.effort),
+                        },
+                    }
+                )
+                continue
+            if method in {"session/load", "session/resume"}:
+                raise RpcError("pi adapter does not support ACP resume; refusing to open a new session")
+            if method == "session/set_config_option":
+                value = str(params.get("value") or "")
+                expected = agent.main["id"] if params.get("configId") == "model" else agent.effort
+                if value != expected:
+                    raise RpcError(f"refusing to change {params.get('configId')} to {value!r}")
+                client.send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "result": {"configOptions": config_options(agent.main["id"], agent.effort)},
+                    }
+                )
+                continue
+            if method == "session/prompt":
+                text = str((params.get("prompt") or [{}])[0].get("text") or "")
+
+                def emit(chunk: str) -> None:
+                    client.notify(
+                        "session/update",
+                        {
+                            "sessionId": agent.session_id,
+                            "update": {
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": {"type": "text", "text": chunk},
+                            },
+                        },
+                    )
+
+                reason = agent.prompt(text, emit)
+                client.send({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": reason}})
+                continue
+            if method == "session/cancel":
+                agent.cancel()
+                continue
+            if request_id is not None:
+                client.send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "error": {"code": -32601, "message": f"unsupported ACP method {method}"},
+                    }
+                )
+    except (RpcError, McpVerificationError, OSError, json.JSONDecodeError) as exc:
+        print(f"pi acp: {exc}", file=sys.stderr)
+        return 2
+    finally:
+        agent.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(serve())
