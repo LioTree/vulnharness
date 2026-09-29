@@ -71,8 +71,21 @@ if ! command -v tmux >/dev/null 2>&1 || ! command -v opencode >/dev/null 2>&1; t
     exit 1
 fi
 
+stay_file="$VULNHARNESS_RUNTIME_DIR/stay.sh"
+cat > "$stay_file" <<EOF
+#!/usr/bin/env bash
+set +e
+bash $(printf '%q' "$command_file")
+status=\$?
+echo
+echo "[vulnharness] first turn exited \$status. This pane keeps the output."
+echo "[vulnharness] continue: opencode run --continue"
+exec bash
+EOF
+chmod +x "$stay_file"
+
 if ! tmux has-session -t "$VULNHARNESS_TMUX_SESSION" 2>/dev/null; then
-    tmux new-session -d -s "$VULNHARNESS_TMUX_SESSION" -c "$WORKSPACE_ROOT" "$command_file"
+    tmux new-session -d -s "$VULNHARNESS_TMUX_SESSION" -c "$WORKSPACE_ROOT" "$stay_file"
 fi
 
 terminate() {
@@ -86,7 +99,7 @@ trap write_back_secrets EXIT
 while true; do
     if ! tmux has-session -t "$VULNHARNESS_TMUX_SESSION" 2>/dev/null; then
         tmux new-session -d -s "$VULNHARNESS_TMUX_SESSION" -c "$WORKSPACE_ROOT" \
-            "export XDG_CONFIG_HOME='$XDG_CONFIG_HOME' XDG_DATA_HOME='$XDG_DATA_HOME' XDG_STATE_HOME='$XDG_STATE_HOME' XDG_CACHE_HOME='$XDG_CACHE_HOME'; cd '$WORKSPACE_ROOT'; exec opencode --pure --auto '$WORKSPACE_ROOT'"
+            "export XDG_CONFIG_HOME='$XDG_CONFIG_HOME' XDG_DATA_HOME='$XDG_DATA_HOME' XDG_STATE_HOME='$XDG_STATE_HOME' XDG_CACHE_HOME='$XDG_CACHE_HOME' OPENCODE_DISABLE_AUTOUPDATE=1; cd '$WORKSPACE_ROOT'; opencode run --continue --pure --auto --dir '$WORKSPACE_ROOT' || exec bash"
     fi
     sleep 2
 done

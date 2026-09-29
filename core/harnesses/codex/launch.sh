@@ -81,8 +81,21 @@ if ! command -v tmux >/dev/null 2>&1 || ! command -v codex >/dev/null 2>&1; then
     exit 1
 fi
 
+stay_file="$VULNHARNESS_RUNTIME_DIR/stay.sh"
+cat > "$stay_file" <<EOF
+#!/usr/bin/env bash
+set +e
+bash $(printf '%q' "$command_file")
+status=\$?
+echo
+echo "[vulnharness] first turn exited \$status. This pane keeps the output."
+echo "[vulnharness] continue: codex resume --last"
+exec bash
+EOF
+chmod +x "$stay_file"
+
 if ! tmux has-session -t "$VULNHARNESS_TMUX_SESSION" 2>/dev/null; then
-    tmux new-session -d -s "$VULNHARNESS_TMUX_SESSION" -c "$WORKSPACE_ROOT" "$command_file"
+    tmux new-session -d -s "$VULNHARNESS_TMUX_SESSION" -c "$WORKSPACE_ROOT" "$stay_file"
 fi
 
 terminate() {
@@ -96,7 +109,7 @@ trap write_back_secrets EXIT
 while true; do
     if ! tmux has-session -t "$VULNHARNESS_TMUX_SESSION" 2>/dev/null; then
         tmux new-session -d -s "$VULNHARNESS_TMUX_SESSION" -c "$WORKSPACE_ROOT" \
-            "export CODEX_HOME='$CODEX_HOME'; cd '$WORKSPACE_ROOT'; exec codex --dangerously-bypass-approvals-and-sandbox -C '$WORKSPACE_ROOT'"
+            "export CODEX_HOME='$CODEX_HOME'; cd '$WORKSPACE_ROOT'; codex resume --last || exec bash"
     fi
     sleep 2
 done

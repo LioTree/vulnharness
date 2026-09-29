@@ -30,8 +30,16 @@ def repo_name(url: str) -> str:
     return name
 
 
-def is_tool_agents_skills(path: Path) -> bool:
-    parts = path.resolve().parts
+def is_tool_agents_skills(path: Path, *, clone_root: Path | None = None) -> bool:
+    """Refuse a tool checkout's .agents/skills. The clone root under ~/.agents/skills is allowed."""
+    resolved = path.resolve()
+    root = (clone_root or (Path.home() / ".agents" / "skills")).resolve()
+    try:
+        resolved.relative_to(root)
+        return False
+    except ValueError:
+        pass
+    parts = resolved.parts
     return any(
         part == ".agents" and i + 1 < len(parts) and parts[i + 1] == "skills"
         for i, part in enumerate(parts)
@@ -134,7 +142,7 @@ class Home:
                 dest = Path(item).expanduser().resolve()
                 if not dest.is_dir():
                     raise SystemExit(f"error: skills checkout not found: {dest}")
-            if is_tool_agents_skills(dest):
+            if is_tool_agents_skills(dest, clone_root=root):
                 raise SystemExit(
                     f"error: refusing to mount host-only skills: {dest}"
                 )

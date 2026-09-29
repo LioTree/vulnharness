@@ -2,7 +2,7 @@
   "id": "opencode",
   "version": "1.18.32",
   "effort": true,
-  "skills_container": "/root/.config/opencode/skills",
+  "skills_container": "",
   "files": [
     {"name": "auth.json", "path": "/root/.local/share/opencode/auth.json"},
     {"name": "opencode.json", "path": "/root/.config/opencode/opencode.json"}
