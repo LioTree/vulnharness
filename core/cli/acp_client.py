@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Callable, TextIO
 
 from cli.experiment import ExperimentError
@@ -10,6 +11,7 @@ from cli.experiment import ExperimentError
 MODEL_OPTION_IDS = frozenset({"model"})
 EFFORT_OPTION_IDS = frozenset({"effort", "variant", "reasoning", "reasoningeffect", "thinking"})
 ALLOW_KINDS = frozenset({"allow_once", "allow_always", "allow"})
+SECRET_KEY = re.compile(r"key|token|secret|password|authorization|refresh|credential", re.IGNORECASE)
 
 
 class AcpError(ExperimentError):
@@ -134,15 +136,18 @@ class AcpClient:
     def request(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
         request_id = self._next_id
         self._next_id += 1
+        self._log({"direction": "request", "method": method, "params": redact(params)})
         self._send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
         while True:
             message = self._read()
             if message.get("id") == request_id and "method" not in message:
                 if "error" in message:
+                    self._log({"direction": "response", "method": method, "error": redact(message["error"])})
                     raise AcpError(f"{method} failed: {message['error']}")
                 result = message.get("result")
                 if not isinstance(result, dict):
                     raise AcpError(f"{method} returned a non-object result")
+                self._log({"direction": "response", "method": method, "result": redact(result)})
                 return result
             self._dispatch(message)
 
@@ -213,6 +218,23 @@ class AcpClient:
         if not isinstance(message, dict):
             raise AcpError("ACP agent sent a non-object message")
         return message
+
+
+def redact(value: Any) -> Any:
+    """Drop credential-shaped fields from an ACP audit record. Keep model read-back."""
+    if isinstance(value, dict):
+        cleaned = {}
+        for key, item in value.items():
+            if SECRET_KEY.search(str(key)):
+                cleaned[str(key)] = "[redacted]"
+            else:
+                cleaned[str(key)] = redact(item)
+        return cleaned
+    if isinstance(value, list):
+        return [redact(item) for item in value]
+    if isinstance(value, str) and (value.startswith("sk-") or value.startswith("Bearer ")):
+        return "[redacted]"
+    return value
 
 
 def _find_option(options: list[dict[str, Any]], ids: frozenset[str], kind: str) -> dict[str, Any]:

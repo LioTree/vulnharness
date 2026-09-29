@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import copy
+import json
+import shutil
+from pathlib import Path
 from typing import Any
 
 OAUTH_FIELDS = frozenset({"access", "refresh", "expires"})
+BEHAVIOR_CONFIGS = frozenset(
+    {"models.json", "config.toml", "opencode.json", "web-search.json", "settings.json"}
+)
 
 
 class CredentialError(ValueError):
@@ -81,3 +87,43 @@ def provider_secret(document: dict[str, Any], *paths: str) -> str:
         if isinstance(value, str) and value:
             return value
     raise CredentialError("required credential field is missing; refusing to use another provider")
+
+
+def stage_run_credentials(profile: Path, names: tuple[str, ...] | list[str], dest: Path) -> Path:
+    """Copy only named credential files into a per-run directory. Never copy behavior configs."""
+    if not names:
+        raise CredentialError("v2 credential stage needs an allowlisted credential file")
+    dest.mkdir(parents=True, exist_ok=True)
+    for child in list(dest.iterdir()):
+        if child.is_file():
+            child.unlink()
+    staged: list[str] = []
+    for name in names:
+        if name in BEHAVIOR_CONFIGS or "/" in name or name.startswith("."):
+            raise CredentialError(f"refusing to stage {name} as a credential")
+        source = profile / name
+        if not source.is_file():
+            raise CredentialError(f"missing credential {name}")
+        target = dest / name
+        shutil.copyfile(source, target)
+        target.chmod(0o600)
+        staged.append(name)
+    extra = sorted(child.name for child in dest.iterdir() if child.name not in staged)
+    if extra:
+        raise CredentialError(f"credential stage contains unexpected files: {extra}")
+    return dest
+
+
+def sync_staged_writeback(profile_file: Path, staged_file: Path, allowlist: list[str] | tuple[str, ...]) -> bool:
+    """Copy allowlisted OAuth fields from the per-run file back to the profile. No-op if empty."""
+    if not allowlist:
+        return False
+    if not profile_file.is_file() or not staged_file.is_file():
+        raise CredentialError("credential writeback files are missing")
+    updated = apply_writeback(
+        json.loads(profile_file.read_text(encoding="utf-8")),
+        json.loads(staged_file.read_text(encoding="utf-8")),
+        list(allowlist),
+    )
+    profile_file.write_text(json.dumps(updated, indent=2) + "\n", encoding="utf-8")
+    return True

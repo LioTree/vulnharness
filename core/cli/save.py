@@ -111,7 +111,7 @@ def save_catalog(
     provenance = ref.run_dir / "provenance.json"
     if provenance.is_file():
         shutil.copyfile(provenance, catalog_run / "provenance.json")
-    for extra in ("experiment-public.json", "acp-status.json", "acp-session.json"):
+    for extra in ("experiment-public.json", "acp-status.json", "acp-session.json", "acp.jsonl"):
         source = ref.run_dir / extra
         if source.is_file():
             shutil.copyfile(source, catalog_run / extra)

@@ -137,6 +137,7 @@ def render_compose(
     effort: str | None = None,
     experiment_file: Path | None = None,
     mcp_dir: Path | None = None,
+    credential_dir: Path | None = None,
 ) -> str:
     cfg = config or home.load_config()
     runtime = str(cfg.get("runtime") or "sysbox-runc")
@@ -170,8 +171,9 @@ def render_compose(
     for key, value in env:
         lines.append(f"            - {key}={_yaml_str(value)}\n")
     lines.append("        volumes:\n")
+    secrets_source = credential_dir if credential_dir is not None else profile
     lines.append(
-        _bind(profile, "/run/vulnharness/secrets", read_only=False, create_host_path=False)
+        _bind(secrets_source, "/run/vulnharness/secrets", read_only=False, create_host_path=False)
     )
     for item in files:
         lines.append(
@@ -252,6 +254,7 @@ def write_compose(
     effort: str | None = None,
     experiment_file: Path | None = None,
     mcp_dir: Path | None = None,
+    credential_dir: Path | None = None,
 ) -> Path:
     ref.engine_dir.mkdir(parents=True, exist_ok=True)
     ref.run_dir.mkdir(parents=True, exist_ok=True)
@@ -278,6 +281,7 @@ def write_compose(
         effort=effort,
         experiment_file=experiment_file,
         mcp_dir=mcp_dir,
+        credential_dir=credential_dir,
     )
     ref.compose_file.write_text(rendered, encoding="utf-8")
     return ref.compose_file

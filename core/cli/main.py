@@ -14,6 +14,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from cli.credentials import stage_run_credentials, sync_staged_writeback
 from cli.condition import (
     condition_bodies,
     condition_id,
@@ -459,6 +460,15 @@ def cmd_up_v2(
     )
     extras = extra_mounts_for_up(home, args, ref)
     cfg_n = len(mounts_from_config(home, cfg))
+    credential_dir = stage_run_credentials(
+        home.profile_dir(manifest.id),
+        tuple(item.name for item in manifest.credentials),
+        ref.engine_dir / "credentials",
+    )
+    writeback = {item.name: list(item.writeback) for item in manifest.credentials}
+    (ref.engine_dir / "credential-writeback.json").write_text(
+        json.dumps(writeback, indent=2) + "\n", encoding="utf-8"
+    )
     write_compose(
         home,
         ref,
@@ -473,6 +483,7 @@ def cmd_up_v2(
         effort=effort,
         experiment_file=ref.engine_dir / "experiment.json",
         mcp_dir=mcp_dir,
+        credential_dir=credential_dir,
     )
     record_run(
         home,
@@ -714,8 +725,28 @@ def cmd_down(args: argparse.Namespace) -> int:
     if not ref.compose_file.is_file():
         raise SystemExit(f"error: no generated compose for {ref.project}")
     compose_run(ref, "down")
+    _sync_v2_writeback(home, ref)
     print(f"[ok] down {ref.project}")
     return 0
+
+
+def _sync_v2_writeback(home: Home, ref) -> None:
+    spec_path = ref.engine_dir / "credential-writeback.json"
+    if not spec_path.is_file():
+        return
+    provenance_path = ref.run_dir / "provenance.json"
+    if not provenance_path.is_file():
+        return
+    spec = json.loads(spec_path.read_text(encoding="utf-8"))
+    provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+    harness_id = str(provenance.get("harness_id") or "")
+    if not harness_id or not isinstance(spec, dict):
+        return
+    profile = home.profile_dir(harness_id)
+    for name, allowlist in spec.items():
+        if not isinstance(allowlist, list) or not allowlist:
+            continue
+        sync_staged_writeback(profile / name, ref.engine_dir / "credentials" / name, allowlist)
 
 
 def cmd_exec(args: argparse.Namespace) -> int:

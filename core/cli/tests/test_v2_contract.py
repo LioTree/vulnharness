@@ -9,10 +9,10 @@ import threading
 import unittest
 from pathlib import Path
 
-from cli.acp_client import AcpClient, AcpError
+from cli.acp_client import AcpClient, AcpError, redact
 from cli.adapters.compile import CompileError, RoleRoutingError, compile_for
 from cli.condition import condition_bodies, condition_id
-from cli.credentials import CredentialError, apply_writeback
+from cli.credentials import CredentialError, apply_writeback, stage_run_credentials, sync_staged_writeback
 from cli.experiment import (
     SCHEMA,
     ExperimentError,
@@ -452,6 +452,117 @@ class McpLogTest(unittest.TestCase):
                     path,
                     [{"name": "vulnharness_probe", "inputSchema": {"type": "object"}}],
                 )
+
+
+class CredentialMountTest(unittest.TestCase):
+    def test_v2_compose_mounts_only_the_staged_credential_directory(self) -> None:
+        from cli.compose_gen import render_compose
+        from cli.home import Home
+        from cli.run_store import resolve_run_ref
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = Home(root / "home")
+            home.root.mkdir()
+            (home.root / "config.json").write_text("{}\n", encoding="utf-8")
+            profile = home.profile_dir("pi")
+            profile.mkdir(parents=True)
+            (profile / "auth.json").write_text('{"grok-oauth":{"key":"secret"}}\n', encoding="utf-8")
+            (profile / "models.json").write_text('{"providers":{}}\n', encoding="utf-8")
+            (profile / "web-search.json").write_text("{}\n", encoding="utf-8")
+            staged = stage_run_credentials(profile, ("auth.json",), root / "credentials")
+            self.assertEqual(sorted(path.name for path in staged.iterdir()), ["auth.json"])
+            target = root / "src"
+            target.mkdir()
+            ref = resolve_run_ref(home, target=target, run_id="r1", fresh=True)
+            text = render_compose(
+                home,
+                ref,
+                image="vulnharness-pi:0.85.1-v2",
+                profile=profile,
+                credential_dir=staged,
+            )
+            self.assertIn(str(staged), text)
+            self.assertNotIn(str(profile), text)
+            self.assertNotIn("models.json", text)
+            self.assertNotIn("config.toml", text)
+            self.assertNotIn("opencode.json", text)
+            self.assertIn("target: /run/vulnharness/secrets", text)
+
+    def test_writeback_updates_only_allowlisted_oauth_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile = root / "auth.json"
+            staged = root / "staged.json"
+            profile.write_text(
+                json.dumps({"xai": {"access": "old", "refresh": "r", "expires": 1, "extra": "keep"}}) + "\n",
+                encoding="utf-8",
+            )
+            staged.write_text(
+                json.dumps({"xai": {"access": "new", "refresh": "r2", "expires": 2, "extra": "changed"}}) + "\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(sync_staged_writeback(profile, staged, []))
+            self.assertIn("old", profile.read_text())
+            sync_staged_writeback(profile, staged, ["xai.access", "xai.refresh", "xai.expires"])
+            updated = json.loads(profile.read_text())
+            self.assertEqual(updated["xai"]["access"], "new")
+            self.assertEqual(updated["xai"]["extra"], "keep")
+
+    def test_acp_log_redacts_secrets_but_keeps_model_readback(self) -> None:
+        logged = []
+        client = AcpClient(None, None, log=logged.append)  # type: ignore[arg-type]
+        client._log = logged.append
+        cleaned = redact(
+            {
+                "configOptions": [{"id": "model", "currentValue": "grok-oauth/grok-4.6"}],
+                "auth": {"key": "secret-key", "token": "abc"},
+                "note": "Bearer secret",
+            }
+        )
+        self.assertEqual(cleaned["configOptions"][0]["currentValue"], "grok-oauth/grok-4.6")
+        self.assertEqual(cleaned["auth"]["key"], "[redacted]")
+        self.assertEqual(cleaned["note"], "[redacted]")
+        client._log({"direction": "response", "method": "session/set_config_option", "result": cleaned})
+        self.assertEqual(logged[-1]["result"]["configOptions"][0]["currentValue"], "grok-oauth/grok-4.6")
+
+    def test_save_copies_acp_transcript_outside_the_trajectory_archive(self) -> None:
+        from cli.experiment import condition_bodies_v2, condition_id_v2, write_condition_v2
+        from cli.run_store import RunRef
+        from cli.save import save_catalog
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = condition_bodies_v2(
+                image="vulnharness-pi:0.85.1-v2",
+                models={"main": {"id": "grok-oauth/grok-4.6", "effort": "xhigh"}, "roles": {}},
+                prompt="inspect\n",
+                skills="skill path\n",
+                mcp={"servers": []},
+            )
+            condition_dir = root / "tasks" / condition_id_v2(files)
+            write_condition_v2(condition_dir, files)
+            run_dir = condition_dir / "runs" / "r1"
+            (run_dir / "trajectory").mkdir(parents=True)
+            (run_dir / "trajectory" / "trace.txt").write_text("trace\n", encoding="utf-8")
+            (run_dir / "acp.jsonl").write_text('{"direction":"response","method":"session/set_config_option"}\n', encoding="utf-8")
+            readme = root / "README.md"
+            readme.write_text("# Case\n", encoding="utf-8")
+            ref = RunRef(
+                target=root / "src",
+                target_id="t",
+                name="t",
+                run_id="r1",
+                run_dir=run_dir,
+                engine_dir=root / "engine",
+                project="vh-t-r1",
+            )
+            (root / "src").mkdir()
+            catalog = save_catalog(ref, root / "catalog", readme=readme, condition_dir=condition_dir)
+            self.assertEqual(
+                (catalog / "acp.jsonl").read_text(encoding="utf-8"),
+                (run_dir / "acp.jsonl").read_text(encoding="utf-8"),
+            )
 
 
 if __name__ == "__main__":
