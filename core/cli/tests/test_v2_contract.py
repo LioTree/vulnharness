@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import threading
 import unittest
@@ -116,6 +117,43 @@ class ConditionV2Test(unittest.TestCase):
 
 
 class CompileTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._template = tempfile.TemporaryDirectory()
+        path = Path(self._template.name) / "template.json"
+        instructions = "UPSTREAM TEMPLATE " + ("instruction " * 120)
+        path.write_text(
+            json.dumps(
+                {
+                    "models": [
+                        {
+                            "slug": "gpt-5.5",
+                            "display_name": "gpt-5.5",
+                            "description": "upstream",
+                            "base_instructions": instructions,
+                            "shell_type": "shell_command",
+                            "priority": 7,
+                            "visibility": "list",
+                            "supported_in_api": True,
+                            "supported_reasoning_levels": [
+                                {"effort": effort, "description": effort}
+                                for effort in ("low", "medium", "high", "xhigh")
+                            ],
+                        }
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        self._old_template = os.environ.get("VULNHARNESS_CODEX_MODEL_TEMPLATE")
+        os.environ["VULNHARNESS_CODEX_MODEL_TEMPLATE"] = str(path)
+
+    def tearDown(self) -> None:
+        if self._old_template is None:
+            os.environ.pop("VULNHARNESS_CODEX_MODEL_TEMPLATE", None)
+        else:
+            os.environ["VULNHARNESS_CODEX_MODEL_TEMPLATE"] = self._old_template
+        self._template.cleanup()
+
     def test_same_input_compiles_without_reading_host_behavior_files(self) -> None:
         spec = experiment()
         pi = compile_for("pi", spec, AUTH)
@@ -123,6 +161,10 @@ class CompileTest(unittest.TestCase):
         opencode = compile_for("opencode", spec, AUTH)
         self.assertNotIn("deepseek", pi["models.json"])
         self.assertNotIn("config.toml", pi)
+        self.assertIn('model_catalog_json = "/root/.codex/vulnharness-models.json"', codex["config.toml"])
+        catalog = json.loads(codex["vulnharness-models.json"])
+        self.assertEqual([item["slug"] for item in catalog["models"]], ["grok-4.6"])
+        self.assertTrue(catalog["models"][0]["base_instructions"].startswith("UPSTREAM TEMPLATE"))
         self.assertIn('model = "grok-4.6"', codex["config.toml"])
         self.assertIn('model_provider = "grok-oauth"', codex["config.toml"])
         self.assertNotIn("secret-key", codex["config.toml"])
@@ -132,13 +174,21 @@ class CompileTest(unittest.TestCase):
         self.assertEqual(parsed["agent"]["subagent"]["model"], "grok-oauth/grok-4.6")
         self.assertEqual(pi["policy"], "single-model-catalog")
 
-    def test_required_different_role_is_native_or_unsupported(self) -> None:
+    def test_required_different_role_is_compiled_by_each_native_harness(self) -> None:
         spec = experiment(
             roles={"subagent": {"id": "grok-oauth/grok-4.7", "effort": "high", "required": True}}
         )
-        with self.assertRaises(RoleRoutingError) as caught:
-            compile_for("codex", spec, AUTH)
-        self.assertIn("unsupported", str(caught.exception))
+        codex = compile_for("codex", spec, AUTH)
+        self.assertEqual(codex["policy"], "codex-default-subagent-model")
+        self.assertIn('default_subagent_model = "grok-4.7"', codex["config.toml"])
+        self.assertIn('default_subagent_reasoning_effort = "high"', codex["config.toml"])
+        catalog = json.loads(codex["vulnharness-models.json"])
+        self.assertEqual([item["slug"] for item in catalog["models"]], ["grok-4.6", "grok-4.7"])
+        self.assertNotIn("gpt-5.5", [item["slug"] for item in catalog["models"]])
+        self.assertEqual(
+            catalog["models"][0]["base_instructions"],
+            catalog["models"][1]["base_instructions"],
+        )
         pi = compile_for("pi", spec, AUTH)
         self.assertEqual(pi["policy"], "pi-subagent-extension")
         self.assertIn("model: grok-oauth/grok-4.7:high", pi["vulnharness-role.md"])
@@ -147,6 +197,34 @@ class CompileTest(unittest.TestCase):
         self.assertEqual(opencode["agent"]["subagent"]["model"], "grok-oauth/grok-4.7")
         self.assertEqual(opencode["agent"]["subagent"]["variant"], "high")
         self.assertIn("grok-4.7", opencode["provider"]["grok-oauth"]["models"])
+
+    def test_codex_catalog_refuses_a_short_template(self) -> None:
+        from cli.adapters.codex_catalog import render_catalog
+
+        with self.assertRaises(CompileError):
+            render_catalog(
+                {
+                    "models": [
+                        {
+                            "slug": "gpt-5.5",
+                            "base_instructions": "short",
+                            "shell_type": "shell_command",
+                            "priority": 1,
+                            "supported_reasoning_levels": [{"effort": "low"}],
+                        }
+                    ]
+                },
+                [("grok-4.6", "low")],
+            )
+
+    def test_codex_rejects_unmapped_or_other_provider_child_roles(self) -> None:
+        for name, model in (("reviewer", "grok-oauth/grok-4.7"), ("subagent", "other/grok-4.7")):
+            with self.subTest(name=name, model=model), self.assertRaises(RoleRoutingError):
+                compile_for(
+                    "codex",
+                    experiment(roles={name: {"id": model, "effort": "high", "required": True}}),
+                    AUTH,
+                )
 
     def test_missing_credential_does_not_fall_back(self) -> None:
         with self.assertRaises(CompileError):

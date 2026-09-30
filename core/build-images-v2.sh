@@ -5,7 +5,7 @@ root=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 cd "$root"
 docker build -t "${VULNHARNESS_PI_V2_TAG:-vulnharness-pi:0.85.1-v2}" \
     -f harnesses/pi/Dockerfile.v2 .
-docker build -t "${VULNHARNESS_CODEX_V2_TAG:-vulnharness-codex:0.144.1-v2}" \
+docker build -t "${VULNHARNESS_CODEX_V2_TAG:-vulnharness-codex:0.145.0-v2}" \
     -f harnesses/codex/Dockerfile.v2 .
 docker build -t "${VULNHARNESS_OPENCODE_V2_TAG:-vulnharness-opencode:1.18.32-v2}" \
     -f harnesses/opencode/Dockerfile.v2 .

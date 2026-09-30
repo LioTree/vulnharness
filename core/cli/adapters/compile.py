@@ -1,9 +1,8 @@
 """Compile one v2 experiment into native harness config inside a run.
 
-These functions do not read Pi models.json, Codex config.toml, or OpenCode
-opencode.json. A required role whose model or effort differs from main is
-rejected: ACP does not manage subagents, and this subset has no verified
-per-role slot that can be aligned across harnesses.
+These functions do not read host Pi models.json, Codex config.toml, or
+OpenCode opencode.json. Child model routing is native to each harness; ACP
+does not manage subagents.
 """
 
 from __future__ import annotations
@@ -176,14 +175,23 @@ def _toml_string(value: str) -> str:
 
 
 def compile_codex(experiment: dict[str, Any], auth: dict[str, Any]) -> dict[str, str]:
-    policy = assert_single_model_roles(experiment["models"], "codex")
+    different = differing_roles(experiment["models"])
+    if len(different) > 1 or (different and "subagent" not in different):
+        raise RoleRoutingError(
+            "codex 0.145.0 can pin one default subagent model; named or multiple "
+            "different-model roles are unsupported"
+        )
+    policy = "codex-default-subagent-model" if different else "single-model-catalog"
     main = experiment["models"]["main"]
     provider, model = split_model(main["id"])
     endpoint = _endpoint(experiment, provider)
     if endpoint["wire"] != "responses":
         raise CompileError(f"codex adapter cannot represent wire {endpoint['wire']!r}")
     key = provider_secret(auth, "OPENAI_API_KEY", f"{provider}.key")
+    from cli.adapters.codex_catalog import CATALOG_PATH, catalog_text
+
     lines = [
+        f"model_catalog_json = {_toml_string(CATALOG_PATH)}",
         f"model_provider = {_toml_string(provider)}",
         f"model = {_toml_string(model)}",
         f"model_reasoning_effort = {_toml_string(main['effort'])}",
@@ -200,6 +208,21 @@ def compile_codex(experiment: dict[str, Any], auth: dict[str, Any]) -> dict[str,
         'trust_level = "trusted"',
         "",
     ]
+    if different:
+        child = different["subagent"]
+        child_provider, child_model = split_model(child["id"])
+        if child_provider != provider:
+            raise RoleRoutingError(
+                f"codex default subagent provider {child_provider} differs from main {provider}"
+            )
+        lines.extend(
+            [
+                "[agents]",
+                f"default_subagent_model = {_toml_string(child_model)}",
+                f"default_subagent_reasoning_effort = {_toml_string(child['effort'])}",
+                "",
+            ]
+        )
     for server in (experiment.get("mcp") or {}).get("servers") or []:
         lines.append(f"[mcp_servers.{server['name']}]")
         lines.append(f"command = {_toml_string(server['command'])}")
@@ -211,11 +234,17 @@ def compile_codex(experiment: dict[str, Any], auth: dict[str, Any]) -> dict[str,
             for item in server["env"]:
                 lines.append(f"{item['name']} = {_toml_string(item['value'])}")
         lines.append("")
+    catalog = catalog_text(experiment["models"])
     return {
         "policy": policy,
         "config.toml": "\n".join(lines),
+        "vulnharness-models.json": catalog,
         "env": {"OPENAI_API_KEY": key},
-        "paths": {"config.toml": "/root/.codex/config.toml"},
+        "paths": {
+            "config.toml": "/root/.codex/config.toml",
+            "vulnharness-models.json": CATALOG_PATH,
+        },
+        "policy_extra": {"catalog_template": "gpt-5.5", "catalog": CATALOG_PATH},
     }
 
 

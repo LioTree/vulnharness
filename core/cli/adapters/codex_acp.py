@@ -61,7 +61,39 @@ class CodexAcp:
             on_notice=self.notices.append,
         )
 
+    def assert_model_catalog(self) -> list[str]:
+        """Fail before a turn if Codex can still see a model this run did not declare."""
+        from cli.adapters.codex_catalog import declared_models
+
+        declared = [slug for slug, _effort in declared_models(self.experiment["models"])]
+        found: list[str] = []
+        cursor = None
+        for _ in range(10):
+            params: dict[str, Any] = {"includeHidden": True, "limit": 100}
+            if cursor:
+                params["cursor"] = cursor
+            result = self.rpc.request("model/list", params, on_notice=self.notices.append)
+            for item in result.get("data") or []:
+                found.append(str(item.get("model") or item.get("id") or ""))
+            cursor = result.get("nextCursor")
+            if not cursor:
+                break
+        report = Path("/var/lib/vulnharness/trajectory/model-list.json")
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text(
+            json.dumps({"declared": declared, "listed": found}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        if found != declared and set(found) != set(declared):
+            raise RpcError(
+                f"model/list {found} != declared {declared}; refusing to start a turn"
+            )
+        if any(not name or name.startswith("gpt-") or name == "codex-auto-review" for name in found):
+            raise RpcError(f"model/list still exposes an upstream model {found}; refusing to start a turn")
+        return found
+
     def start_thread(self) -> dict[str, Any]:
+        self.assert_model_catalog()
         result = self.rpc.request(
             "thread/start",
             {
@@ -86,6 +118,7 @@ class CodexAcp:
                 f"codex rollout for {thread_id} not found in the persisted sessions directory; "
                 "refusing to open a new thread"
             )
+        self.assert_model_catalog()
         result = self.rpc.request(
             "thread/resume",
             {
@@ -240,7 +273,7 @@ def serve() -> int:
                                 "mcpCapabilities": {},
                                 "sessionCapabilities": {"resume": {}},
                             },
-                            "agentInfo": {"name": "vulnharness-codex-acp", "version": "0.144.1"},
+                            "agentInfo": {"name": "vulnharness-codex-acp", "version": "0.145.0"},
                         },
                     }
                 )

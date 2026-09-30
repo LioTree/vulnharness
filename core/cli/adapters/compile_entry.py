@@ -28,7 +28,7 @@ def main() -> int:
         print(f"v2 adapter: {exc}", flush=True)
         return 2
     for name, text in compiled.items():
-        if name in {"policy", "env", "paths"}:
+        if name in {"policy", "env", "paths", "policy_extra"}:
             continue
         path = Path(compiled["paths"][name])
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -47,6 +47,7 @@ def main() -> int:
                 "policy": compiled.get("policy"),
                 "behavior": "image-native-not-a-condition-factor",
                 "subagent_management": "not-standardized-by-acp",
+                **(compiled.get("policy_extra") or {}),
             },
             indent=2,
         )

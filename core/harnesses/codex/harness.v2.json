@@ -1,0 +1,15 @@
+{
+  "id": "codex",
+  "version": "0.145.0",
+  "contract": "v2",
+  "effort": true,
+  "skills_container": "/root/.codex/skills",
+  "acp": {"command": ["python3", "-m", "cli.adapters.codex_acp"]},
+  "credentials": [{"name": "auth.json", "writeback": []}],
+  "files": [],
+  "traces": [
+    {"name": "codex-sessions", "path": "/root/.codex/sessions"},
+    {"name": "codex-archived-sessions", "path": "/root/.codex/archived_sessions"},
+    {"name": "codex-state", "path": "/root/.codex/state"}
+  ]
+}
