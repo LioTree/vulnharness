@@ -1,6 +1,6 @@
 {
   "schema": "vulnharness.experiment-file/v1",
-  "image": "vulnharness-codex:0.145.0-v2",
+  "image": "vulnharness-codex:0.145.0-acp1.1.9-r1",
   "models": {
     "main": {
       "id": "grok-oauth/grok-4.6",

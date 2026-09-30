@@ -31,7 +31,8 @@ vulnharness up \
 
 The `image` must be an installed image listed in
 `~/.vulnharness/config.json` under `harnesses[<harness.json id>]` (for example,
-`harnesses.codex`). Machine config still owns image allowlisting, runtime,
+`harnesses.codex`, currently `vulnharness-codex:0.145.0-acp1.1.9-r1`).
+Machine config still owns image allowlisting, runtime,
 extra hosts, mounts, and profile locations; the experiment file owns the V2
 condition inputs below.
 

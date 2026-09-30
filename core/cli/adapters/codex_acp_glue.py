@@ -112,6 +112,52 @@ def _require_version(command: str, expected: str) -> str:
     return path
 
 
+class ProbeWaitError(Exception):
+    """This session did not append a fresh MCP initialize and tools/list."""
+
+
+def probe_baselines(paths: list[str]) -> dict[str, int]:
+    from cli.mcp_verify import probe_log_offset
+
+    return {path: probe_log_offset(Path(path)) for path in paths}
+
+
+def fresh_probe_ready(path: str, offset: int) -> bool:
+    """True only when events after the recorded offset include both names."""
+    from cli.mcp_verify import McpVerificationError, load_log
+
+    try:
+        rows = load_log(Path(path))
+    except McpVerificationError as exc:
+        raise ProbeWaitError(str(exc)) from exc
+    if offset < 0 or offset > len(rows):
+        raise ProbeWaitError(f"MCP log offset {offset} is outside {path}")
+    fresh = rows[offset:]
+    return any(row.get("event") == "initialize" for row in fresh) and any(
+        row.get("event") == "tools/list" for row in fresh
+    )
+
+
+def wait_for_probe_logs(baselines: dict[str, int], timeout: float = 5.0) -> None:
+    """Hold the session response until this request appends probe events.
+
+    A previous session's initialize/tools/list does not count. Timeout and a
+    corrupt log fail closed; they do not release the session as verified.
+    """
+    if not baselines:
+        return
+    deadline = time.monotonic() + timeout
+    while True:
+        if all(fresh_probe_ready(path, offset) for path, offset in baselines.items()):
+            return
+        if time.monotonic() >= deadline:
+            raise ProbeWaitError(
+                "MCP probe log did not append initialize and tools/list "
+                f"after the session baseline within {timeout:.1f}s"
+            )
+        time.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+
+
 def probe_log_paths(message: dict[str, Any]) -> list[str]:
     if message.get("method") not in {"session/new", "session/load", "session/resume"}:
         return []
@@ -124,29 +170,6 @@ def probe_log_paths(message: dict[str, Any]) -> list[str]:
             if isinstance(item, dict) and item.get("name") == "VULNHARNESS_MCP_LOG" and item.get("value"):
                 paths.append(str(item["value"]))
     return paths
-
-
-def wait_for_probe_logs(paths: list[str], timeout: float = 5.0) -> None:
-    """Hold the session response until Codex has actually started the probe.
-
-    The published adapter can return session/new before the MCP subprocess writes
-    initialize and tools/list. This does not invent those events.
-    """
-    if not paths:
-        return
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        if all(_probe_ready(path) for path in paths):
-            return
-        time.sleep(0.05)
-
-
-def _probe_ready(path: str) -> bool:
-    file = Path(path)
-    if not file.is_file():
-        return False
-    text = file.read_text(encoding="utf-8", errors="replace")
-    return '"initialize"' in text and '"tools/list"' in text
 
 
 def serve() -> int:
@@ -172,7 +195,7 @@ def serve() -> int:
     )
     assert proc.stdin and proc.stdout
 
-    pending_logs: dict[int, list[str]] = {}
+    pending_logs: dict[int, dict[str, int]] = {}
 
     def outbound() -> None:
         assert proc.stdin
@@ -184,7 +207,7 @@ def serve() -> int:
             if isinstance(request, dict) and isinstance(request.get("id"), int):
                 paths = probe_log_paths(request)
                 if paths:
-                    pending_logs[request["id"]] = paths
+                    pending_logs[request["id"]] = probe_baselines(paths)
             proc.stdin.write(line)
             proc.stdin.flush()
         proc.stdin.close()
@@ -209,8 +232,21 @@ def serve() -> int:
                         }
                     )
                 message = map_acp_message(message, compiled)
-                if isinstance(message.get("id"), int) and "method" not in message:
-                    wait_for_probe_logs(pending_logs.pop(message["id"], []))
+                request_id = message.get("id")
+                if isinstance(request_id, int) and "method" not in message:
+                    baselines = pending_logs.pop(request_id, {})
+                    if "error" not in message:
+                        try:
+                            wait_for_probe_logs(baselines)
+                        except ProbeWaitError as exc:
+                            message = {
+                                "jsonrpc": "2.0",
+                                "id": request_id,
+                                "error": {
+                                    "code": -32000,
+                                    "message": f"codex acp glue: {exc}",
+                                },
+                            }
             sys.stdout.write(json.dumps(message, ensure_ascii=False) + "\n")
             sys.stdout.flush()
 

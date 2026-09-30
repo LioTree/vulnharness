@@ -314,6 +314,28 @@ class CompileTest(unittest.TestCase):
         found = _find_option(native["result"]["configOptions"], {"reasoning_effort"}, "effort")
         self.assertEqual(found["currentValue"], "low")
 
+    def test_probe_wait_ignores_old_events_and_fails_closed(self) -> None:
+        from cli.adapters.codex_acp_glue import ProbeWaitError, fresh_probe_ready, wait_for_probe_logs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "mcp-probe.jsonl"
+            old = [
+                {"event": "initialize"},
+                {"event": "tools/list", "tools": ["vulnharness_probe"]},
+            ]
+            log.write_text("".join(json.dumps(row) + "\n" for row in old), encoding="utf-8")
+            self.assertFalse(fresh_probe_ready(str(log), len(old)))
+            with self.assertRaises(ProbeWaitError):
+                wait_for_probe_logs({str(log): len(old)}, timeout=0)
+            with log.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"event": "initialize"}) + "\n")
+                handle.write(json.dumps({"event": "tools/list", "tools": ["vulnharness_probe"]}) + "\n")
+            self.assertTrue(fresh_probe_ready(str(log), len(old)))
+            wait_for_probe_logs({str(log): len(old)}, timeout=0)
+            log.write_text(log.read_text(encoding="utf-8") + "not-json\n", encoding="utf-8")
+            with self.assertRaises(ProbeWaitError):
+                fresh_probe_ready(str(log), len(old))
+
 
 class CredentialWritebackTest(unittest.TestCase):
     def test_only_oauth_fields_are_copied_back(self) -> None:
