@@ -58,6 +58,7 @@ def stage_mcp(document: dict[str, Any], dest: Path) -> dict[str, Any]:
     """Copy pinned server scripts into dest and rewrite args to the container mount."""
     dest.mkdir(parents=True, exist_ok=True)
     servers = []
+    seen: dict[str, Path] = {}
     for server in document.get("servers") or []:
         item = dict(server)
         content = item.pop("content_path", None)
@@ -66,6 +67,14 @@ def stage_mcp(document: dict[str, Any], dest: Path) -> dict[str, Any]:
             if not source.is_file():
                 raise ExperimentError(f"MCP content not found: {source}")
             target_name = source.name
+            if target_name in {".", ".."} or "/" in target_name:
+                raise ExperimentError(f"MCP content basename is not a file name: {target_name!r}")
+            previous = seen.get(target_name)
+            if previous is not None and previous != source:
+                raise ExperimentError(
+                    f"MCP script basename {target_name!r} collides; refusing to overwrite"
+                )
+            seen[target_name] = source
             shutil.copyfile(source, dest / target_name)
             digest = hashlib.sha256((dest / target_name).read_bytes()).hexdigest()
             item["content_sha256"] = digest
@@ -73,6 +82,29 @@ def stage_mcp(document: dict[str, Any], dest: Path) -> dict[str, Any]:
             item["command"] = item.get("command") or "python3"
         servers.append(item)
     return pin_mcp({"servers": servers})
+
+
+def staged_mcp_matches(directory: Path, pinned: dict[str, Any]) -> bool:
+    """True only when every pinned script is present at its container basename with the same digest."""
+    servers = pinned.get("servers") or []
+    if not servers:
+        return True
+    if not directory.is_dir():
+        return False
+    for server in servers:
+        digest = server.get("content_sha256")
+        args = server.get("args") or []
+        if not isinstance(digest, str) or not args:
+            return False
+        name = Path(str(args[-1])).name
+        if not name or name in {".", ".."} or name != Path(name).name:
+            return False
+        target = directory / name
+        if not target.is_file():
+            return False
+        if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+            return False
+    return True
 
 
 def provider_path(home: Home) -> Path:

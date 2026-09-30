@@ -29,6 +29,7 @@ from cli.up_v2 import (
     load_home_providers,
     public_experiment,
     stage_mcp,
+    staged_mcp_matches,
     v2_files,
 )
 from cli.compose_gen import (
@@ -342,16 +343,41 @@ def image_digest(image: str) -> str:
     return proc.stdout.strip()
 
 
-def _wait_acp(status_path: Path, timeout: int = 180) -> dict:
+REAL_PROMPT_PHASES = frozenset({"prompt-started", "resumed", "prompt-finished"})
+
+
+def load_acp_status(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def prompt_already_running(running: bool, status: dict, *, verify_only: bool, fresh: bool) -> bool:
+    """A verify-only status is not a started prompt and must not block the next up."""
+    if not running or fresh or verify_only:
+        return False
+    return status.get("phase") in REAL_PROMPT_PHASES
+
+
+def _wait_acp(
+    status_path: Path,
+    *,
+    token: str,
+    accept: set[str],
+    timeout: int = 180,
+) -> dict:
     import time
 
     deadline = time.time() + timeout
     while time.time() < deadline:
-        if status_path.is_file():
-            data = json.loads(status_path.read_text(encoding="utf-8"))
-            if data.get("phase") in {"prompt-started", "resumed", "error", "prompt-finished"}:
-                return data
-        time.sleep(0.5)
+        data = load_acp_status(status_path)
+        if data.get("token") == token and data.get("phase") in accept:
+            return data
+        time.sleep(0.05)
     raise SystemExit(f"error: ACP verification did not finish; see {status_path}")
 
 
@@ -407,7 +433,13 @@ def cmd_up_v2(
     )
     ref = resolve_up_ref(home, args, condition=cond)
     running = run_container_names(ref)
-    if running and (ref.run_dir / "acp-status.json").is_file():
+    existing_status = load_acp_status(ref.run_dir / "acp-status.json")
+    if prompt_already_running(
+        bool(running),
+        existing_status,
+        verify_only=bool(getattr(args, "verify_only", False)),
+        fresh=bool(getattr(args, "fresh", False)),
+    ):
         print(f"[ok] already up {ref.project} ({', '.join(running)})", file=sys.stderr)
         print(f"[ok] run {ref.run_dir}", file=sys.stderr)
         return 0
@@ -429,10 +461,14 @@ def cmd_up_v2(
     if pinned.get("servers"):
         mcp_dir = ref.engine_dir / "mcp"
         # Do not replace a directory that a live container already has mounted.
-        if mcp_dir.exists() and not running:
-            shutil.rmtree(mcp_dir)
-        if not (mcp_dir / "probe.py").is_file() and not running:
-            stage_mcp(mcp_input, mcp_dir)
+        if running and not staged_mcp_matches(mcp_dir, pinned):
+            raise SystemExit("error: live MCP mount does not match the pinned scripts")
+        if not running and not staged_mcp_matches(mcp_dir, pinned):
+            if mcp_dir.exists():
+                shutil.rmtree(mcp_dir)
+            staged = stage_mcp(mcp_input, mcp_dir)
+            if staged != pinned:
+                raise SystemExit("error: staged MCP pin does not match the condition pin")
     dump_experiment(ref.engine_dir / "experiment.json", experiment)
     (ref.run_dir / "experiment-public.json").write_text(
         json.dumps(public_experiment(experiment), indent=2) + "\n", encoding="utf-8"
@@ -531,9 +567,15 @@ def cmd_up_v2(
         )
         detail = (logs.stdout or logs.stderr or "").strip()
         raise SystemExit(f"error: {ref.project} did not become v2-ready\n{detail}")
+    import secrets
+
+    verify_only = bool(getattr(args, "verify_only", False))
     status_path = ref.run_dir / "acp-status.json"
-    if status_path.exists() and not (running and not args.fresh):
-        status_path.unlink()
+    real_session = (ref.run_dir / "acp-session.json").is_file()
+    wait_path = status_path
+    if verify_only and (real_session or existing_status.get("phase") in REAL_PROMPT_PHASES):
+        wait_path = ref.run_dir / "acp-verify.json"
+    token = secrets.token_hex(16)
     log_path = ref.run_dir / "acp-driver.log"
     driver = [
         sys.executable,
@@ -551,10 +593,14 @@ def cmd_up_v2(
         str(ref.run_dir / "trajectory" / "mcp-probe.jsonl"),
         "--command-json",
         json.dumps(list(manifest.acp.command)),
+        "--status-token",
+        token,
     ]
-    if (ref.run_dir / "acp-session.json").is_file() and not args.fresh:
+    if wait_path != status_path:
+        driver.extend(["--status-file", str(wait_path)])
+    if real_session and not args.fresh and not verify_only:
         driver.append("--resume")
-    if getattr(args, "verify_only", False):
+    if verify_only:
         driver.append("--verify-only")
     log_handle = log_path.open("a", encoding="utf-8")
     subprocess.Popen(
@@ -564,7 +610,8 @@ def cmd_up_v2(
         stderr=log_handle,
         start_new_session=True,
     )
-    status = _wait_acp(status_path)
+    accept = {"verified", "error"} if verify_only else {"prompt-started", "resumed", "error"}
+    status = _wait_acp(wait_path, token=token, accept=accept)
     if status.get("phase") == "error" or not status.get("verified"):
         raise SystemExit(f"error: ACP verification failed: {status.get('error')}")
     print(

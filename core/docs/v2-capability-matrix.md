@@ -33,6 +33,7 @@ These Pi and Codex adapters are not native ACP binaries. Live validation counts 
 ## Unsupported in this subset
 
 - HTTP and SSE MCP
+- MCP `secretRef` and packaged dependencies such as `npx @latest`. A server env other than `VULNHARNESS_MCP_LOG`, a missing `content_sha256`, or an unpinned package command is rejected. This is not a secret-reference or dependency-lock design.
 - a required role model or effort different from main (rejected, not implemented)
 - Pi ACP `session/load` / `session/resume`, so V2 continued is not implemented
 - harness task-template expansion (`{{...}}`)

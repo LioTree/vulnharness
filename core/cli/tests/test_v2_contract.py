@@ -73,6 +73,12 @@ class ConditionV2Test(unittest.TestCase):
                             "command": "python3",
                             "args": ["/run/vulnharness/mcp/probe.py"],
                             "content_sha256": "a" * 64,
+                            "env": [
+                                {
+                                    "name": "VULNHARNESS_MCP_LOG",
+                                    "value": "/var/lib/vulnharness/trajectory/mcp-probe.jsonl",
+                                }
+                            ],
                             "tools": [{"name": "vulnharness_probe", "inputSchema": {"type": "object"}}],
                         }
                     ]
@@ -147,6 +153,7 @@ class CompileTest(unittest.TestCase):
                     "name": "probe",
                     "command": "python3",
                     "args": ["/run/vulnharness/mcp/probe.py"],
+                    "content_sha256": "b" * 64,
                     "env": [{"name": "VULNHARNESS_MCP_LOG", "value": "/tmp/mcp.jsonl"}],
                 }
             ]
@@ -563,6 +570,254 @@ class CredentialMountTest(unittest.TestCase):
                 (catalog / "acp.jsonl").read_text(encoding="utf-8"),
                 (run_dir / "acp.jsonl").read_text(encoding="utf-8"),
             )
+
+
+class VerifyOnlyAndProbeTests(unittest.TestCase):
+    def test_verify_only_does_not_persist_a_session_or_claim_prompt_started(self) -> None:
+        from argparse import Namespace
+
+        from cli.acp_driver import run
+
+        class Fake:
+            pending_permission = None
+
+            def initialize(self):
+                return {"agentCapabilities": {"loadSession": False}}
+
+            def new_session(self, cwd, servers):
+                return {"sessionId": "temp", "configOptions": []}
+
+            def verify_model_effort(self, session, model, effort):
+                return {"model": model, "effort": effort}
+
+            def prompt(self, session_id, text):
+                raise AssertionError("verify-only must not send session/prompt")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            experiment_path = root / "experiment.json"
+            experiment_path.write_text(
+                json.dumps({"models": {"main": {"id": "grok-oauth/grok-4.6", "effort": "xhigh"}}, "mcp": {"servers": []}}),
+                encoding="utf-8",
+            )
+            args = Namespace(
+                run_dir=str(root),
+                experiment=str(experiment_path),
+                mcp_log=str(root / "missing.jsonl"),
+                prompt=str(root / "prompt.md"),
+                container="unused",
+                command_json="[]",
+                resume=False,
+                verify_only=True,
+                status_token="tok",
+                status_file="",
+            )
+            self.assertEqual(run(args, opener=Fake), 0)
+            self.assertFalse((root / "acp-session.json").exists())
+            status = json.loads((root / "acp-status.json").read_text(encoding="utf-8"))
+            self.assertEqual(status["phase"], "verified")
+            self.assertEqual(status["token"], "tok")
+            self.assertFalse(status["session_persisted"])
+
+    def test_verify_only_keeps_an_existing_session_file(self) -> None:
+        from argparse import Namespace
+
+        from cli.acp_driver import run
+
+        class Fake:
+            def initialize(self):
+                return {"agentCapabilities": {}}
+
+            def new_session(self, cwd, servers):
+                return {"sessionId": "new", "configOptions": []}
+
+            def verify_model_effort(self, session, model, effort):
+                return {"model": model, "effort": effort}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            original = '{"sessionId": "real", "how": "session/new"}\n'
+            (root / "acp-session.json").write_text(original, encoding="utf-8")
+            (root / "acp-status.json").write_text(
+                json.dumps({"phase": "prompt-started", "verified": True, "token": "old"}) + "\n",
+                encoding="utf-8",
+            )
+            experiment_path = root / "experiment.json"
+            experiment_path.write_text(
+                json.dumps({"models": {"main": {"id": "grok-oauth/grok-4.6", "effort": "xhigh"}}, "mcp": {"servers": []}}),
+                encoding="utf-8",
+            )
+            sidecar = root / "acp-verify.json"
+            args = Namespace(
+                run_dir=str(root),
+                experiment=str(experiment_path),
+                mcp_log=str(root / "missing.jsonl"),
+                prompt=str(root / "prompt.md"),
+                container="unused",
+                command_json="[]",
+                resume=False,
+                verify_only=True,
+                status_token="new",
+                status_file=str(sidecar),
+            )
+            self.assertEqual(run(args, opener=Fake), 0)
+            self.assertEqual((root / "acp-session.json").read_text(encoding="utf-8"), original)
+            self.assertEqual(json.loads((root / "acp-status.json").read_text())["phase"], "prompt-started")
+            self.assertEqual(json.loads(sidecar.read_text())["phase"], "verified")
+
+    def test_wait_ignores_a_stale_prompt_status(self) -> None:
+        from cli.main import _wait_acp, prompt_already_running
+
+        self.assertFalse(
+            prompt_already_running(True, {"phase": "verified"}, verify_only=False, fresh=False)
+        )
+        self.assertFalse(
+            prompt_already_running(True, {"phase": "prompt-started"}, verify_only=True, fresh=False)
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "acp-status.json"
+            path.write_text(json.dumps({"phase": "prompt-started", "verified": True, "token": "old"}) + "\n")
+            with self.assertRaises(SystemExit):
+                _wait_acp(path, token="fresh", accept={"prompt-started", "verified", "error"}, timeout=0)
+
+    def test_stale_probe_log_is_not_this_session(self) -> None:
+        from cli.mcp_verify import McpVerificationError, verify_probe_log
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "mcp-probe.jsonl"
+            old = {
+                "event": "tools/list",
+                "tools": ["vulnharness_probe"],
+                "schema": {"type": "object"},
+            }
+            path.write_text(
+                json.dumps({"event": "initialize"}) + "\n" + json.dumps(old) + "\n",
+                encoding="utf-8",
+            )
+            expected = [{"name": "vulnharness_probe", "inputSchema": {"type": "object"}}]
+            with self.assertRaises(McpVerificationError):
+                verify_probe_log(path, expected, offset=2)
+            self.assertEqual(path.read_text(encoding="utf-8").count("initialize"), 1)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"event": "initialize"}) + "\n")
+                handle.write(json.dumps(old) + "\n")
+            fresh = verify_probe_log(path, expected, offset=2)
+            self.assertEqual([row["event"] for row in fresh], ["initialize", "tools/list"])
+            self.assertEqual(path.read_text(encoding="utf-8").count("initialize"), 2)
+
+    def test_mcp_basename_collision_and_secret_env_fail_closed(self) -> None:
+        from cli.experiment import ExperimentError, pin_mcp
+        from cli.up_v2 import stage_mcp, staged_mcp_matches
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            first = root / "a" / "probe.py"
+            second = root / "b" / "probe.py"
+            first.parent.mkdir()
+            second.parent.mkdir()
+            first.write_text("print('a')\n", encoding="utf-8")
+            second.write_text("print('b')\n", encoding="utf-8")
+            with self.assertRaises(ExperimentError):
+                stage_mcp(
+                    {
+                        "servers": [
+                            {"name": "one", "content_path": str(first), "command": "python3"},
+                            {"name": "two", "content_path": str(second), "command": "python3"},
+                        ]
+                    },
+                    root / "mcp",
+                )
+            pinned = stage_mcp(
+                {"servers": [{"name": "one", "content_path": str(first), "command": "python3"}]},
+                root / "only",
+            )
+            self.assertTrue(staged_mcp_matches(root / "only", pinned))
+            self.assertEqual(pinned["servers"][0]["args"], ["/run/vulnharness/mcp/probe.py"])
+            digest = pinned["servers"][0]["content_sha256"]
+            self.assertEqual(len(digest), 64)
+            (root / "only" / "probe.py").write_text("changed\n", encoding="utf-8")
+            self.assertFalse(staged_mcp_matches(root / "only", pinned))
+        with self.assertRaises(ExperimentError):
+            pin_mcp(
+                {
+                    "servers": [
+                        {
+                            "name": "probe",
+                            "command": "python3",
+                            "args": ["/run/vulnharness/mcp/probe.py"],
+                            "content_sha256": "c" * 64,
+                            "env": [{"name": "API_KEY", "value": "secret"}],
+                        }
+                    ]
+                }
+            )
+        with self.assertRaises(ExperimentError):
+            pin_mcp(
+                {
+                    "servers": [
+                        {
+                            "name": "probe",
+                            "command": "npx",
+                            "args": ["-y", "pkg@latest"],
+                            "content_sha256": "d" * 64,
+                        }
+                    ]
+                }
+            )
+
+    def test_cli_verify_only_no_start_does_not_launch_or_prompt(self) -> None:
+        from unittest.mock import patch
+
+        from cli.harness import AcpSpec, CredentialSpec, HarnessManifest
+        from cli.main import main
+
+        manifest = HarnessManifest(
+            id="pi",
+            files=(),
+            effort=True,
+            contract="v2",
+            credentials=(CredentialSpec("auth.json"),),
+            acp=AcpSpec(("python3", "-m", "cli.adapters.pi_acp")),
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home = root / "home"
+            (home / "profiles" / "pi").mkdir(parents=True)
+            (home / "profiles" / "pi" / "auth.json").write_text("{}\n", encoding="utf-8")
+            (home / "providers.json").write_text(
+                json.dumps({"providers": {"grok-oauth": {"base_url": "http://grok-oauth:8317/v1", "wire": "responses"}}}),
+                encoding="utf-8",
+            )
+            (home / "config.json").write_text(
+                json.dumps({"harnesses": {"pi": "vulnharness-pi:test"}, "skills": [], "runtime": "", "extra_hosts": [], "mounts": []}),
+                encoding="utf-8",
+            )
+            target = root / "src"
+            target.mkdir()
+            with patch("cli.main.read_manifest", return_value=manifest), patch(
+                "cli.main.image_digest", return_value=""
+            ), patch("cli.main.compose_run") as compose:
+                code = main(
+                    [
+                        "up",
+                        "--home",
+                        str(home),
+                        "--target",
+                        str(target),
+                        "--harness",
+                        "pi",
+                        "--model",
+                        "grok-oauth/grok-4.6",
+                        "--effort",
+                        "xhigh",
+                        "--no-start",
+                        "--verify-only",
+                    ]
+                )
+            self.assertEqual(code, 0)
+            compose.assert_not_called()
+            self.assertFalse(list((home / "runs").rglob("acp-session.json")))
+            self.assertFalse(list((home / "runs").rglob("acp-status.json")))
 
 
 if __name__ == "__main__":

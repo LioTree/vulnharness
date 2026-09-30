@@ -29,13 +29,28 @@ def load_log(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def verify_probe_log(path: Path, expected_tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def probe_log_offset(path: Path) -> int:
+    """Byte-stable event count. Verification must ignore events already on disk."""
+    return len(load_log(path))
+
+
+def verify_probe_log(
+    path: Path,
+    expected_tools: list[dict[str, Any]],
+    *,
+    offset: int = 0,
+) -> list[dict[str, Any]]:
     rows = load_log(path)
-    if not any(row.get("event") == "initialize" for row in rows):
-        raise McpVerificationError(f"MCP server was not initialized; log {path} has no initialize event")
-    listed = [row for row in rows if row.get("event") == "tools/list"]
+    if offset < 0 or offset > len(rows):
+        raise McpVerificationError(f"MCP log offset {offset} is outside {path}")
+    fresh = rows[offset:]
+    if not any(row.get("event") == "initialize" for row in fresh):
+        raise McpVerificationError(
+            f"MCP server was not initialized in this session; log {path} has no new initialize event after offset {offset}"
+        )
+    listed = [row for row in fresh if row.get("event") == "tools/list"]
     if not listed:
-        raise McpVerificationError(f"MCP server did not serve tools/list; log {path}")
+        raise McpVerificationError(f"MCP server did not serve tools/list in this session; log {path}")
     last = listed[-1]
     names = last.get("tools")
     expected_names = [item["name"] for item in expected_tools]
@@ -48,4 +63,4 @@ def verify_probe_log(path: Path, expected_tools: list[dict[str, Any]]) -> list[d
         expected = expected_tools[0]["inputSchema"]
         if canonical_json(schema) != canonical_json(expected):
             raise McpVerificationError("MCP tool inputSchema does not match the pinned schema")
-    return rows
+    return fresh

@@ -16,6 +16,9 @@ V2_FILES = ("schema", "image", "models", "prompt.md", "skills", "mcp")
 BEHAVIOR_FACTOR = "image-native-not-a-condition-factor"
 TOKEN = re.compile(r"^[A-Za-z0-9._-]+$")
 EFFORT = re.compile(r"^[A-Za-z0-9._-]+$")
+MUTABLE_COMMANDS = frozenset({"npx", "npm", "bunx", "pnpm", "yarn", "pnpx"})
+MCP_LOG_ENV = "VULNHARNESS_MCP_LOG"
+MCP_LOG_VALUE = re.compile(r"^/[A-Za-z0-9_./-]+$")
 
 
 class ExperimentError(ValueError):
@@ -101,6 +104,15 @@ def _mcp_server(raw: Any) -> dict[str, Any]:
         value = str(item.get("value") or "")
         if not TOKEN.match(key) or any(ord(char) < 32 for char in value):
             raise ExperimentError(f"MCP server {name} has an invalid env entry")
+        if key != MCP_LOG_ENV:
+            raise ExperimentError(
+                f"MCP server {name} env {key} is not allowed; secretRef is not implemented, "
+                "refusing to hash a credential"
+            )
+        if not MCP_LOG_VALUE.fullmatch(value) or ".." in Path(value).parts:
+            raise ExperimentError(
+                f"MCP server {name} log path must be an absolute path without secrets"
+            )
         env.append({"name": key, "value": value})
     env.sort(key=lambda item: item["name"])
     tools = []
@@ -121,10 +133,19 @@ def _mcp_server(raw: Any) -> dict[str, Any]:
         "tools": tools,
     }
     digest = raw.get("content_sha256")
-    if digest is not None:
-        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-            raise ExperimentError(f"MCP server {name} content_sha256 is not a sha256 hex digest")
-        pinned["content_sha256"] = digest
+    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise ExperimentError(
+            f"MCP server {name} needs content_sha256; unpinned commands are not a reproducible v2 input"
+        )
+    if command in MUTABLE_COMMANDS or any("@latest" in arg or arg in MUTABLE_COMMANDS for arg in args):
+        raise ExperimentError(
+            f"MCP server {name} uses an unpinned package command; packaged MCP dependencies are not settled"
+        )
+    if tools and not any(item["name"] == MCP_LOG_ENV for item in env):
+        raise ExperimentError(
+            f"MCP server {name} pins tools but has no {MCP_LOG_ENV}; refusing to trust an advertisement"
+        )
+    pinned["content_sha256"] = digest
     return pinned
 
 
