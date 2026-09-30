@@ -61,6 +61,21 @@ def stage_mcp(document: dict[str, Any], dest: Path) -> dict[str, Any]:
     seen: dict[str, Path] = {}
     for server in document.get("servers") or []:
         item = dict(server)
+        prepared = item.pop("_prepared_dir", None)
+        if "source" in item:
+            if not prepared:
+                raise ExperimentError("MCP package source has not been prepared")
+            source = item["source"]
+            shutil.copytree(prepared, dest / item["name"], symlinks=True, dirs_exist_ok=True)
+            root = f"/run/vulnharness/mcp/{item['name']}"
+            if source["type"] == "npm":
+                item["command"] = f"{root}/node_modules/.bin/{source['bin']}"
+            else:
+                entry = f"{root}/repo/{source['entry']}"
+                args = item.get("args", [])
+                item["args"] = args if args[:1] == [entry] else [entry, *args]
+            servers.append(item)
+            continue
         content = item.pop("content_path", None)
         if content:
             source = Path(content).expanduser().resolve()
@@ -97,6 +112,17 @@ def staged_mcp_matches(directory: Path, pinned: dict[str, Any]) -> bool:
     if not directory.is_dir():
         return False
     for server in servers:
+        if "source" in server:
+            receipt = directory / server["name"] / "receipt.json"
+            if not receipt.is_file():
+                return False
+            record = json.loads(receipt.read_text())
+            from cli.mcp_sources import tree_digest
+            if record != {"source": server["source"], "lock": server.get("lock"), "prepared_sha256": server.get("prepared_sha256")}:
+                return False
+            if tree_digest(directory / server["name"]) != server.get("prepared_sha256"):
+                return False
+            continue
         digest = server.get("content_sha256")
         args = server.get("args") or []
         if not isinstance(digest, str) or not args:
@@ -117,6 +143,9 @@ def provider_path(home: Home) -> Path:
 
 
 def load_home_providers(home: Home) -> dict[str, Any]:
+    configured = home.load_config().get("providers")
+    if configured:
+        return configured
     return load_providers(provider_path(home))
 
 
@@ -141,6 +170,7 @@ def public_experiment(experiment: dict[str, Any]) -> dict[str, Any]:
         "image": experiment["image"],
         "models": experiment["models"],
         "mcp": experiment["mcp"],
+        **({key: experiment[key] for key in ("prompt", "skills", "environment", "mcp_recording") if key in experiment}),
         "providers": experiment.get("providers") or {},
         "behavior": "image-native-not-a-condition-factor",
         "condition_note": "provider endpoint is recorded on the run and is not part of the condition hash",

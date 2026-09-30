@@ -7,21 +7,9 @@ const SPEC = "/run/vulnharness/mcp-servers.json";
 const REPORT = "/var/lib/vulnharness/trajectory/pi-mcp-tools.json";
 
 function schemaToType(schema) {
-  if (!schema || schema.type !== "object") {
-    return Type.Object({}, { additionalProperties: true });
-  }
-  const properties = {};
-  for (const [name, field] of Object.entries(schema.properties || {})) {
-    const description = field.description || name;
-    if (field.type === "number" || field.type === "integer") {
-      properties[name] = Type.Number({ description });
-    } else if (field.type === "boolean") {
-      properties[name] = Type.Boolean({ description });
-    } else {
-      properties[name] = Type.String({ description });
-    }
-  }
-  return Type.Object(properties, { additionalProperties: false });
+  // Keep nested arrays, optional fields, enums and other JSON Schema semantics.
+  // Flattening these to strings would change the tool contract across harnesses.
+  return Type.Unsafe(schema || { type: "object", additionalProperties: true });
 }
 
 function connect(server) {

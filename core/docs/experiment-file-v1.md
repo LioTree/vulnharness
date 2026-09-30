@@ -31,10 +31,10 @@ vulnharness up \
 
 The `image` must be an installed image listed in
 `~/.vulnharness/config.json` under `harnesses[<harness.json id>]` (for example,
-`harnesses.codex`, currently `vulnharness-codex:0.145.0-acp1.1.9-r1`).
-Machine config still owns image allowlisting, runtime,
-extra hosts, mounts, and profile locations; the experiment file owns the V2
-condition inputs below.
+`harnesses.codex`, currently `vulnharness-codex:0.145.0-acp1.1.9-r2`).
+Machine config is only the local default: image allowlisting, runtime, extra
+hosts, and mounts. It is not a second copy of the experiment. The experiment
+file owns the V2 condition inputs below.
 
 ## Fields and path rules
 
@@ -50,25 +50,33 @@ condition inputs below.
 - `skills`: Git URLs or local checkout paths. Relative paths resolve against
   the JSON file's directory. This list is the only skill input in file mode;
   `config.json.skills` is not implicitly merged.
-- `mcp.servers`: the existing V2 pinned stdio MCP schema. `content_path`, when
-  present, resolves relative to the JSON file and its bytes must match the
-  declared `content_sha256`. Only `VULNHARNESS_MCP_LOG` is accepted in `env`.
+- `mcp.servers`: stdio only. A historical server is a command plus
+  `content_sha256` (and optional `content_path`, whose bytes must match). A
+  packaged server is a `source` instead: npm needs `registry`, `package`, an
+  exact `version`, and `bin`; Git needs `url`, a full `commit`, and `entry`.
+  The host installs that source in the selected image before the run and
+  freezes the resulting `package-lock` (`resolved` URL plus `integrity`) into
+  the MCP condition. `npx`, `@latest`, and version ranges are rejected. Only
+  `VULNHARNESS_MCP_LOG` is accepted in `env`.
 - `providers`: exactly the providers used by the model routes, with `base_url`
   and the currently supported `wire: "responses"`. Endpoint URLs cannot
-  contain credentials, query strings, or fragments. These transport values
-  override `~/.vulnharness/providers.json` in file mode and are recorded in
-  run provenance, not hashed into the condition.
+  contain credentials, query strings, or fragments. Optional `gateway`
+  metadata (`name`, `version`, `routing`) may identify an external gateway; it
+  is recorded, not hashed. These transport values are recorded in run
+  provenance, not hashed into the condition. In file mode they are authoritative.
+  CLI mode uses the previous run snapshot, then `config.json` `providers`, then
+  the legacy `providers.json`.
+- `environment` (optional): `runtime`, `extra_hosts`, and `mounts`. These are
+  not condition factors. Supplying them is an explicit environment choice.
 
 Paths in `prompt_file`, local `skills` entries, and MCP `content_path` are
 resolved from the input file, not the process working directory. `~` is
-expanded; environment variables are not. The original JSON bytes are copied to
-the private run engine directory and their SHA-256 is recorded as
-`provenance.json.experiment_input`; they are not mounted in the target and are
-not copied into a public case. The effective condition files, `experiment-public.json`,
-and provenance are what `save` persists. Credentials are never accepted in
-this file: configure OAuth/API secrets in the harness-specific profile and let
-the image adapter stage only its declared secret under
-`/run/vulnharness/secrets`.
+expanded; environment variables are not. New V2 runs do not copy the raw input
+and do not create `project.json`. They freeze one effective
+`engine/<run>/experiment.json` (factors, first prompt, skill sources and pins,
+and the run environment). The input path and SHA-256 are provenance only.
+`experiment-public.json` is that same effective config without credential
+material. Credentials are never accepted in this file.
 
 ## Conflict and lifecycle rules
 
@@ -79,14 +87,44 @@ overlay or precedence rule. Calls using the legacy flags remain supported
 without `--experiment-file` and continue using the existing machine/project
 defaults.
 
-Pass the same file again to `up` when resuming a file-based V2 run. A changed
-input file that resolves to the same six condition files (for example, a
-provider endpoint change) requires `--new`; the old run's provider provenance
-is not rewritten. `--fetch` is accepted for a fresh run and is refused for an
-existing file-based run unless `--new` creates another run. `--new` takes every
-V2 factor from the supplied file rather than mixing it with the previous
-condition. `follow-up` and `save` operate on the prepared run and do not need
-the input file again.
+Resume uses the run snapshot. A file-mode run can be continued from the CLI
+once `experiment.json` exists; the input file is required again only when that
+snapshot is missing. A change to the effective config, including provider
+transport, requires `--new`. The old run's provenance is not rewritten.
+`--fetch` is accepted for a fresh run and is refused for an existing run unless
+`--new` creates another run. `--new` of the same condition keeps that run's
+environment and dependency locks even if the machine defaults changed. Pass
+`--refresh-environment` to take the current defaults; on an existing run that
+flag is rejected and `--new` is required. `follow-up` and `save` operate on the
+prepared run and do not need the input file again.
+
+## Authentication
+
+New images read `~/.vulnharness/auth.json` (`vulnharness.auth/v1`):
+`providers.<name> = {"type": "api_key", "key": "..."}`. Each run stages only
+the providers declared by that experiment, mode `0600`, read-only. The image
+adapter converts that document into the harness-native auth file. Official
+images do not accept OAuth tokens and do not write credentials back.
+`vulnharness auth-migrate` copies legacy profile API keys into the shared file
+without deleting the old profiles; conflicting keys fail closed and one
+provider's key is never used for another. Prefer an external gateway as the
+only OAuth refresher, including when more than one gateway is involved, and
+give containers only the gateway API key.
+
+## MCP sources
+
+Preparation runs in the selected image's Node before any model call. The saved
+source and lock are enough to rebuild the server; a local cache is only an
+optimization and a tampered cache fails closed. npm install scripts run during
+preparation because the package is the program the experiment selected; that
+step has no credentials. A removed npm release fails clearly and is not
+replaced by a newer version. A Git checkout with `package.json` must already
+commit `package-lock.json`. Python servers can use the dependencies already in
+the image; this contract does not fetch Python packages. Only stdio servers
+are supported. The generic relay records each server's real `initialize` and
+`tools/list` responses, including paginated tool lists, and verification
+compares those schemas with the frozen list. HTTP and SSE MCP are outside this
+contract.
 
 ## Deliberately not in V2
 

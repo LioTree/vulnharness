@@ -15,7 +15,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from cli.credentials import stage_run_credentials, sync_staged_writeback
+from cli.credentials import stage_run_credentials, sync_staged_writeback, stage_auth
 from cli.condition import (
     condition_bodies,
     condition_id,
@@ -42,6 +42,7 @@ from cli.compose_gen import (
     write_compose,
 )
 from cli.harness import read_manifest
+from cli.mcp_sources import prepare_sources, reuse_saved_locks
 from cli.home import Home, default_home
 from cli.provenance import run_provenance
 from cli.run_store import (
@@ -414,6 +415,29 @@ def check_experiment_file_snapshot(ref: RunRef, source: ExperimentFile) -> bool:
     return False
 
 
+def _read_json_object(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _lock_snapshot(home: Home, tid: str, args: argparse.Namespace, prev: dict) -> dict:
+    """Dependency locks come from the run being continued, or the previous run on --new."""
+    if not getattr(args, "fresh", False) and getattr(args, "run_id", None):
+        record = run_by_id(home, tid, args.run_id)
+        if record and record.get("engine_dir"):
+            saved = _read_json_object(Path(record["engine_dir"]) / "experiment.json")
+            if saved:
+                return saved
+    if prev.get("engine_dir"):
+        return _read_json_object(Path(prev["engine_dir"]) / "experiment.json")
+    return {}
+
+
 def cmd_up_v2(
     args: argparse.Namespace,
     *,
@@ -430,6 +454,7 @@ def cmd_up_v2(
 ) -> int:
     if manifest.acp is None:
         raise SystemExit(f"error: {image} has no ACP command")
+    lock_snapshot = _lock_snapshot(home, tid, args, prev)
     if experiment_file is not None:
         model = experiment_file.models["main"]["id"]
         effort = experiment_file.models["main"]["effort"]
@@ -447,13 +472,18 @@ def cmd_up_v2(
         effort = resolve_effort(args, prev) or ""
         if not model or not effort:
             raise SystemExit("error: v2 requires --model provider/model and --effort")
+        previous_effective = lock_snapshot
         roles = list(getattr(args, "role", None) or [])
+        if not roles:
+            roles = [f"{name}={role['id']}:{role['effort']}" for name, role in (previous_effective.get("models", {}).get("roles") or {}).items()]
         if getattr(args, "mcp_file", None):
             mcp_input = json.loads(Path(args.mcp_file).read_text(encoding="utf-8"))
         else:
-            mcp_input = {"servers": []}
-        providers = load_home_providers(home)
+            mcp_input = previous_effective.get("mcp") or {"servers": []}
+        providers = previous_effective.get("providers") or load_home_providers(home)
         prompt = prompt_from_args(args, prev)
+    mcp_input = reuse_saved_locks(mcp_input, lock_snapshot)
+    mcp_input = prepare_sources(mcp_input, home.root / "cache" / "mcp", image)
     experiment, models = assemble_experiment(
         image=image,
         model=model,
@@ -462,7 +492,8 @@ def cmd_up_v2(
         mcp=mcp_input,
         providers=providers,
     )
-    require_secrets(home, manifest.id, manifest.requires)
+    if not manifest.auth_schema:
+        require_secrets(home, manifest.id, manifest.requires)
     skill_config = (
         {"skills": list(experiment_file.skills)}
         if experiment_file is not None
@@ -480,9 +511,53 @@ def cmd_up_v2(
     )
     digest = image_digest(image)
     ref = resolve_up_ref(home, args, condition=cond)
-    has_file_snapshot = False
-    if experiment_file is not None:
-        has_file_snapshot = check_experiment_file_snapshot(ref, experiment_file)
+    extras = mounts_from_config(home, cfg) + [parse_mount(spec) for spec in (args.mount or [])]
+    snapshot = ref.engine_dir / "experiment.json"
+    effective = {
+        **experiment,
+        "mcp_recording": manifest.mcp_recording,
+        "prompt": prompt,
+        "skills": {"sources": skill_config["skills"], "pins": skill_text},
+        "environment": {
+            "runtime": cfg.get("runtime"),
+            "extra_hosts": cfg.get("extra_hosts") or [],
+            "mounts": [m.as_record() for m in extras],
+        },
+    }
+    has_file_snapshot = snapshot.is_file()
+    explicit_environment = bool(args.mount or getattr(args, "refresh_environment", False) or (experiment_file and experiment_file.environment))
+    if not has_file_snapshot and prev.get("condition") == cond and prev.get("engine_dir") and not explicit_environment:
+        old_snapshot = Path(prev["engine_dir"]) / "experiment.json"
+        if old_snapshot.is_file():
+            old_environment = json.loads(old_snapshot.read_text(encoding="utf-8")).get("environment")
+            if old_environment:
+                effective["environment"] = old_environment
+                cfg = {**cfg, **old_environment}
+                extras = [mount_from_record(m) for m in old_environment["mounts"]]
+    if has_file_snapshot:
+        saved = json.loads(snapshot.read_text(encoding="utf-8"))
+        if "environment" in saved:
+            if explicit_environment and effective["environment"] != saved["environment"]:
+                raise SystemExit("error: run environment changed; use --new")
+            # Environment is frozen per run. Global defaults cannot mutate it.
+            effective["environment"] = saved["environment"]
+            cfg = {**cfg, **saved["environment"]}
+            extras = [mount_from_record(m) for m in saved["environment"]["mounts"]]
+            if effective != saved:
+                raise SystemExit("error: effective experiment configuration changed; use --new")
+        else:
+            # Old V2 snapshots have no environment object. Keep using the
+            # recorded runtime/hosts and do not rewrite the snapshot.
+            provenance_path = ref.run_dir / "provenance.json"
+            if provenance_path.is_file():
+                old_provenance = _read_json_object(provenance_path)
+                if old_provenance.get("runtime"):
+                    cfg = {**cfg, "runtime": old_provenance["runtime"]}
+                if "extra_hosts" in old_provenance:
+                    cfg = {**cfg, "extra_hosts": old_provenance["extra_hosts"]}
+            if experiment_file is not None:
+                check_experiment_file_snapshot(ref, experiment_file)
+    if has_file_snapshot:
         if fetch and has_file_snapshot:
             raise SystemExit("error: --fetch on an existing V2 run requires --new")
         provenance_path = ref.run_dir / "provenance.json"
@@ -523,10 +598,6 @@ def cmd_up_v2(
     if skill_digest:
         (ref.run_dir / "skills.digest").write_text(skill_digest, encoding="utf-8")
     ref.engine_dir.mkdir(parents=True, exist_ok=True)
-    if experiment_file is not None:
-        input_snapshot = ref.engine_dir / "experiment-file.json"
-        if not input_snapshot.exists():
-            input_snapshot.write_bytes(experiment_file.raw)
     mcp_dir = None
     if pinned.get("servers"):
         mcp_dir = ref.engine_dir / "mcp"
@@ -542,10 +613,11 @@ def cmd_up_v2(
             staged = stage_mcp(mcp_input, mcp_dir)
             if staged != pinned:
                 raise SystemExit("error: staged MCP pin does not match the condition pin")
-    dump_experiment(ref.engine_dir / "experiment.json", experiment)
-    (ref.run_dir / "experiment-public.json").write_text(
-        json.dumps(public_experiment(experiment), indent=2) + "\n", encoding="utf-8"
-    )
+    if not has_file_snapshot:
+        dump_experiment(snapshot, effective)
+    public_path = ref.run_dir / "experiment-public.json"
+    if not public_path.exists():
+        public_path.write_text(json.dumps(public_experiment(effective), indent=2) + "\n", encoding="utf-8")
     provenance = run_provenance(
         target=target,
         image=image,
@@ -559,9 +631,9 @@ def cmd_up_v2(
         runtime=str(cfg.get("runtime") or ""),
         extra_hosts=[str(item) for item in (cfg.get("extra_hosts") or [])],
         fetch_used=bool(fetch),
-        provider_transport=experiment.get("providers") if experiment_file is not None else None,
+        provider_transport=experiment.get("providers"),
         experiment_input=(
-            {"schema": FILE_SCHEMA, "sha256": experiment_file.sha256}
+            {"schema": FILE_SCHEMA, "sha256": experiment_file.sha256, "path": str(experiment_file.path)}
             if experiment_file is not None
             else None
         ),
@@ -570,21 +642,25 @@ def cmd_up_v2(
     provenance["condition_schema"] = "vulnharness.experiment/v2"
     provenance["behavior"] = "image-native-not-a-condition-factor"
     provenance["models"] = models
-    if experiment_file is None or not has_file_snapshot or not (ref.run_dir / "provenance.json").is_file():
+    provenance["environment"] = effective["environment"]
+    if manifest.auth_schema:
+        provenance["credentials"] = {"schema": manifest.auth_schema, "source": str(home.auth_path), "writeback": False}
+    if not (ref.run_dir / "provenance.json").is_file():
         (ref.run_dir / "provenance.json").write_text(
             json.dumps(provenance, indent=2) + "\n", encoding="utf-8"
         )
-    extras = extra_mounts_for_up(home, args, ref)
     cfg_n = len(mounts_from_config(home, cfg))
-    credential_dir = stage_run_credentials(
-        home.profile_dir(manifest.id),
-        tuple(item.name for item in manifest.credentials),
-        ref.engine_dir / "credentials",
-    )
-    writeback = {item.name: list(item.writeback) for item in manifest.credentials}
-    (ref.engine_dir / "credential-writeback.json").write_text(
-        json.dumps(writeback, indent=2) + "\n", encoding="utf-8"
-    )
+    if manifest.auth_schema:
+        credential_dir = stage_auth(home.auth_path, set(experiment["providers"]), ref.engine_dir / "credentials")
+    else:
+        credential_dir = stage_run_credentials(
+            home.profile_dir(manifest.id),
+            tuple(item.name for item in manifest.credentials),
+            ref.engine_dir / "credentials",
+        )
+        writeback = {item.name: list(item.writeback) for item in manifest.credentials if item.writeback}
+        if writeback:
+            (ref.engine_dir / "credential-writeback.json").write_text(json.dumps(writeback, indent=2) + "\n", encoding="utf-8")
     write_compose(
         home,
         ref,
@@ -861,6 +937,21 @@ def reject_experiment_file_overrides(args: argparse.Namespace) -> None:
         )
 
 
+def cmd_auth_migrate(args: argparse.Namespace) -> int:
+    from cli.credentials import migrate_auth
+    home = home_from_args(args)
+    providers = set(load_home_providers(home))
+    skipped: list[str] = []
+    path = migrate_auth(home.root, providers, skipped)
+    print(f"[ok] unified authentication saved to {path}; legacy files were preserved", file=sys.stderr)
+    if skipped:
+        print(
+            "[ok] left OAuth providers in legacy profiles: " + ", ".join(sorted(set(skipped))),
+            file=sys.stderr,
+        )
+    return 0
+
+
 def cmd_up(args: argparse.Namespace) -> int:
     experiment_file = None
     if getattr(args, "experiment_file", None):
@@ -891,7 +982,7 @@ def cmd_up(args: argparse.Namespace) -> int:
         if manifest.contract != "v2":
             raise SystemExit("error: --experiment-file currently supports V2 harness images only")
     else:
-        if prev.get("experiment_input"):
+        if prev.get("experiment_input") and not (Path(prev.get("engine_dir", "/nonexistent")) / "experiment.json").is_file():
             raise SystemExit(
                 "error: the previous run used --experiment-file; pass that file again for up/--new "
                 "or use a separate target for legacy CLI factors"
@@ -902,7 +993,17 @@ def cmd_up(args: argparse.Namespace) -> int:
         )
         image = configured_harnesses[harness]
         manifest = read_manifest(image)
-    frozen = load_or_freeze_project(
+    if manifest.contract == "v2":
+        if experiment_file is not None:
+            cfg = {**cfg, **experiment_file.environment}
+        frozen = cfg
+        previous_path = Path(prev.get("engine_dir", "/nonexistent")) / "experiment.json"
+        if experiment_file is None and previous_path.is_file():
+            previous_skills = json.loads(previous_path.read_text(encoding="utf-8")).get("skills")
+            if isinstance(previous_skills, dict):
+                frozen = {**cfg, "skills": previous_skills.get("sources", [])}
+    else:
+        frozen = load_or_freeze_project(
         home,
         tid,
         cfg,
@@ -1179,6 +1280,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 
+    auth_migrate = sub.add_parser("auth-migrate", help="non-destructively migrate legacy profile API keys into shared auth.json")
+    auth_migrate.add_argument("--home")
+    auth_migrate.set_defaults(func=cmd_auth_migrate)
     follow = sub.add_parser("follow-up", help="send one human follow-up on the current v2 run")
     add_common_opts(follow)
     follow.add_argument("--run-id", dest="run_id", default=None)
@@ -1254,6 +1358,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="prepare run only; do not compose up",
     )
+    up.add_argument("--refresh-environment", action="store_true", help="explicitly take current machine environment defaults instead of a same-condition run snapshot; use --new for an existing run")
     up.set_defaults(func=cmd_up)
 
     down = sub.add_parser("down", help="compose down this run only (never grok-oauth)")

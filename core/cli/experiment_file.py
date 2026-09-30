@@ -11,7 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Any
@@ -43,6 +43,7 @@ class ExperimentFile:
     skills: tuple[str, ...]
     mcp: dict[str, Any]
     providers: dict[str, dict[str, str]]
+    environment: dict[str, Any] = field(default_factory=dict)
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -84,7 +85,7 @@ def _keys(
         if "credentials" in extra:
             raise ExperimentError(
                 "credentials are not accepted in an experiment file; configure them in the "
-                "harness profile secret"
+                "shared auth.json"
             )
         raise ExperimentError(f"{label} has unsupported keys: {', '.join(extra)}")
 
@@ -193,7 +194,7 @@ def _provider_transport(raw: Any, models: dict[str, Any]) -> dict[str, dict[str,
         if not _TOKEN.fullmatch(name):
             raise ExperimentError(f"invalid provider name: {name!r}")
         entry = _object(raw_entry, f"providers.{name}")
-        _keys(entry, required={"base_url", "wire"}, label=f"providers.{name}")
+        _keys(entry, required={"base_url", "wire"}, optional={"gateway"}, label=f"providers.{name}")
         base_url = _text(entry["base_url"], f"providers.{name}.base_url")
         try:
             parsed = urlsplit(base_url)
@@ -218,6 +219,10 @@ def _provider_transport(raw: Any, models: dict[str, Any]) -> dict[str, dict[str,
                 f"provider wire {wire!r} is unsupported by the current V2 adapters; expected 'responses'"
             )
         result[name] = {"base_url": base_url, "wire": wire}
+        if "gateway" in entry:
+            gateway = _object(entry["gateway"], f"providers.{name}.gateway")
+            _keys(gateway, required={"name", "version", "routing"}, label=f"providers.{name}.gateway")
+            result[name]["gateway"] = {key: _text(value, f"gateway.{key}") for key, value in gateway.items()}
     return result
 
 
@@ -233,8 +238,8 @@ def _mcp(raw: Any, *, base: Path) -> dict[str, Any]:
         server = _object(raw_server, label)
         _keys(
             server,
-            required={"name", "command", "content_sha256"},
-            optional={"transport", "args", "env", "tools", "content_path"},
+            required={"name"} if "source" in server else {"name", "command", "content_sha256"},
+            optional={"transport", "args", "env", "tools", "content_path", "source", "lock", "command", "content_sha256", "prepared_sha256"} if "source" in server else {"transport", "args", "env", "tools", "content_path"},
             label=label,
         )
         item = dict(server)
@@ -271,7 +276,7 @@ def load_experiment_file(path: Path) -> ExperimentFile:
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ExperimentError(f"experiment file must be UTF-8 JSON: {source}") from exc
     data = _object(data, "experiment file")
-    _keys(data, required=_ROOT_KEYS, label="experiment file")
+    _keys(data, required=_ROOT_KEYS, optional={"environment"}, label="experiment file")
     if data["schema"] != FILE_SCHEMA:
         raise ExperimentError(
             f"experiment file schema must be {FILE_SCHEMA!r}; got {data['schema']!r}"
@@ -293,6 +298,13 @@ def load_experiment_file(path: Path) -> ExperimentFile:
         raise ExperimentError("skills entries must be unique")
     mcp = _mcp(data["mcp"], base=source.parent)
     providers = _provider_transport(data["providers"], models)
+    environment = _object(data.get("environment", {}), "environment")
+    _keys(environment, required=set(), optional={"runtime", "extra_hosts", "mounts"}, label="environment")
+    if "runtime" in environment:
+        _text(environment["runtime"], "environment.runtime")
+    for key in ("extra_hosts", "mounts"):
+        if key in environment and (not isinstance(environment[key], list) or any(not isinstance(item, str) for item in environment[key])):
+            raise ExperimentError(f"environment.{key} must be a list of strings")
     return ExperimentFile(
         path=source,
         raw=raw,
@@ -304,4 +316,5 @@ def load_experiment_file(path: Path) -> ExperimentFile:
         skills=skills,
         mcp=mcp,
         providers=providers,
+        environment=environment,
     )

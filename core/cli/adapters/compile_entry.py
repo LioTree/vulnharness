@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 
 from cli.adapters.compile import CompileError, assert_not_mounted, compile_for
+from cli.credentials import CredentialError, validate_auth
 
 EXPERIMENT = Path("/run/vulnharness/experiment.json")
 AUTH = Path("/run/vulnharness/secrets/auth.json")
@@ -24,9 +25,11 @@ def main() -> int:
         experiment = json.loads(EXPERIMENT.read_text(encoding="utf-8"))
         auth = json.loads(AUTH.read_text(encoding="utf-8"))
         harness_doc = json.loads(HARNESS.read_text(encoding="utf-8"))
+        if harness_doc.get("auth_schema"):
+            validate_auth(auth)
         include_mcp = harness_doc.get("mcp_registration") != "acp-session"
         compiled = compile_for(harness, experiment, auth, include_mcp=include_mcp)
-    except (OSError, json.JSONDecodeError, CompileError) as exc:
+    except (OSError, json.JSONDecodeError, CompileError, CredentialError) as exc:
         print(f"v2 adapter: {exc}", flush=True)
         return 2
     for name, text in compiled.items():

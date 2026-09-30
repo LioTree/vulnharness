@@ -1,5 +1,6 @@
-# Recipe for vulnharness-codex:0.145.0-acp1.1.9-r1. Do not retag the retained
-# fa6dbe0 image vulnharness-codex:0.145.0-acp1.1.9 from this file.
+# Recipe for the current Codex ACP image. The tag is selected by
+# build-images-v2.sh. Do not retag vulnharness-codex:0.145.0-acp1.1.9 or
+# vulnharness-codex:0.145.0-acp1.1.9-r1 from this file.
 FROM vulnharness-base
 ARG CODEX_VERSION=0.145.0
 ARG CODEX_ACP_VERSION=1.1.9

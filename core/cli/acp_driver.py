@@ -7,6 +7,7 @@ import argparse
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -29,10 +30,23 @@ def verify_mcp(
     log_path: Path,
     *,
     offset: int = 0,
+    token: str | None = None,
 ) -> list[dict[str, Any]]:
     tools = []
     for server in (experiment.get("mcp") or {}).get("servers") or []:
         expected = server.get("tools") or []
+        if experiment.get("mcp_recording") == "relay-v1":
+            deadline = time.monotonic() + 30
+            while True:
+                try:
+                    rows = verify_probe_log(log_path, expected, offset=offset, server=server["name"], token=token)
+                    break
+                except McpVerificationError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.05)
+            tools.extend([{ "name": item["name"], "inputSchema": item["inputSchema"] } for item in rows[-1].get("listed_tools", [])])
+            continue
         if expected and any(item.get("name") == "VULNHARNESS_MCP_LOG" for item in server.get("env") or []):
             verify_probe_log(log_path, expected, offset=offset)
             tools.extend(expected)
@@ -88,6 +102,9 @@ def run(args: argparse.Namespace, *, opener=None) -> int:
     try:
         init = client.initialize()
         servers = acp_mcp_servers(mcp)
+        if experiment.get("mcp_recording") == "relay-v1":
+            from cli.mcp_relay import acp_servers
+            servers = acp_servers(mcp, getattr(args, "status_token", ""))
         resume_id = str(previous.get("sessionId") or "")
         if args.resume:
             if not resume_id:
@@ -108,7 +125,7 @@ def run(args: argparse.Namespace, *, opener=None) -> int:
         verified = client.verify_model_effort(
             session, main["id"], main["effort"], session_id=session_id if args.resume else ""
         )
-        tools = verify_mcp(experiment, log_path, offset=log_offset) if mcp.get("servers") else []
+        tools = verify_mcp(experiment, log_path, offset=log_offset, token=getattr(args, "status_token", "")) if mcp.get("servers") else []
         if args.verify_only:
             if previous_bytes is not None and session_path.read_bytes() != previous_bytes:
                 raise AcpError("verify-only rewrote an existing ACP session")

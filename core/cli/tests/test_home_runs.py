@@ -79,7 +79,7 @@ class HomeRunsTest(unittest.TestCase):
             text = ref.compose_file.read_text()
             self.assertIn(f"name: {ref.project}", text)
             self.assertIn(f"container_name: {ref.project}", text)
-            self.assertIn("grok-oauth:172.20.0.1", text)
+            self.assertNotIn("grok-oauth:172.20.0.1", text)
             self.assertIn("target: /workspace/target", text)
             self.assertIn("target: /workspace/artifacts", text)
             self.assertIn("target: /var/lib/vulnharness/trajectory", text)

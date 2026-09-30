@@ -7,11 +7,13 @@ import json
 import subprocess
 import sys
 import time
+import threading
+import queue
 from pathlib import Path
 from typing import Any
 
 from cli.adapters.jsonrpc import NdjsonRpc, RpcError
-from cli.experiment import split_model
+from cli.experiment import split_model, acp_mcp_servers
 from cli.mcp_verify import McpVerificationError, probe_log_offset, verify_probe_log
 
 EXPERIMENT = Path("/run/vulnharness/experiment.json")
@@ -26,6 +28,16 @@ ROLE_AGENT = Path("/root/.pi/agent/agents/vulnharness-role.md")
 SESSION_DIR = Path("/var/lib/vulnharness/trajectory/pi-sessions")
 
 
+def _relay_token(servers: list) -> str:
+    if not servers or not isinstance(servers[0], dict):
+        return ""
+    args = servers[0].get("args") or []
+    for index, arg in enumerate(args):
+        if arg == "--token" and index + 1 < len(args):
+            return str(args[index + 1])
+    return ""
+
+
 class PiRpc:
     def __init__(self, proc: subprocess.Popen[str]) -> None:
         self.proc = proc
@@ -33,27 +45,52 @@ class PiRpc:
         self.stdin = proc.stdin
         self.stdout = proc.stdout
         self.next_id = 1
+        self.lock = threading.Lock()
+        self.pending = {}
+        self.events = queue.Queue()
+        threading.Thread(target=self._dispatch, daemon=True).start()
+
+    def _dispatch(self) -> None:
+        try:
+            while True:
+                line = self.stdout.readline()
+                if not line:
+                    raise RpcError("pi rpc closed stdout")
+                message = json.loads(line)
+                with self.lock:
+                    waiter = self.pending.get(str(message.get("id"))) if message.get("type") == "response" else None
+                (waiter if waiter is not None else self.events).put(message)
+        except (OSError, ValueError, RpcError) as exc:
+            with self.lock:
+                for waiter in self.pending.values():
+                    waiter.put(exc)
+            self.events.put(exc)
 
     def command(self, payload: dict[str, Any]) -> dict[str, Any]:
-        request_id = str(self.next_id)
-        self.next_id += 1
-        payload = {**payload, "id": request_id}
-        self.stdin.write(json.dumps(payload) + "\n")
-        self.stdin.flush()
-        while True:
-            message = self.read()
-            if str(message.get("id")) == request_id and message.get("type") == "response":
-                if not message.get("success", True):
-                    raise RpcError(f"pi {payload.get('type')} failed: {message.get('error')}")
-                return message
-            if message.get("type") == "extension_ui_request":
-                raise RpcError("pi extension requested UI input; refusing to invent an answer")
+        waiter = queue.Queue()
+        with self.lock:
+            request_id = str(self.next_id)
+            self.next_id += 1
+            self.pending[request_id] = waiter
+            self.stdin.write(json.dumps({**payload, "id": request_id}) + "\n")
+            self.stdin.flush()
+        try:
+            message = waiter.get(timeout=30)
+            if isinstance(message, Exception):
+                raise RpcError(str(message))
+            if not message.get("success", True):
+                raise RpcError(f"pi {payload.get('type')} failed: {message.get('error')}")
+            return message
+        except queue.Empty as exc:
+            raise RpcError(f"pi {payload.get('type')} response timed out") from exc
+        finally:
+            with self.lock:
+                self.pending.pop(request_id, None)
 
     def read(self) -> dict[str, Any]:
-        line = self.stdout.readline()
-        if not line:
-            raise RpcError("pi rpc closed stdout")
-        message = json.loads(line)
+        message = self.events.get()
+        if isinstance(message, Exception):
+            raise RpcError(str(message))
         if not isinstance(message, dict):
             raise RpcError("pi rpc sent a non-object")
         return message
@@ -90,8 +127,21 @@ class PiAcp:
         self.proc: subprocess.Popen[str] | None = None
         self.rpc: PiRpc | None = None
         self.session_id = ""
+        self.cancelled = threading.Event()
 
-    def start(self, session_path: str = "") -> None:
+    def start(self, session_path: str = "", servers: list | None = None) -> None:
+        requested = servers if servers is not None else []
+        if not isinstance(requested, list):
+            raise RpcError("ACP mcpServers must be a list")
+        expected = acp_mcp_servers(self.experiment.get("mcp") or {"servers": []})
+        if self.experiment.get("mcp_recording") == "relay-v1":
+            from cli.mcp_relay import acp_servers
+            token = _relay_token(requested)
+            expected = acp_servers(self.experiment.get("mcp") or {"servers": []}, token)
+        if expected and requested != expected:
+            raise RpcError("ACP MCP servers do not match the frozen experiment")
+        self.mcp = {"servers": [dict(server) for server in requested]}
+        self.close()
         SPEC.write_text(json.dumps(self.mcp) + "\n", encoding="utf-8")
         if REPORT.exists():
             REPORT.unlink()
@@ -117,7 +167,7 @@ class PiAcp:
             command,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=sys.stderr,
             text=True,
         )
         self.rpc = PiRpc(self.proc)
@@ -144,6 +194,11 @@ class PiAcp:
     def close(self) -> None:
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
+            try:
+                self.proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
 
     def _verify_model(self) -> None:
         assert self.rpc
@@ -158,6 +213,9 @@ class PiAcp:
                 f"pi effective model {got_provider}/{got_model} != {self.provider}/{self.model}"
             )
         self.rpc.command({"type": "set_thinking_level", "level": self.effort})
+        state = self.rpc.command({"type": "get_state"}).get("data") or {}
+        if state.get("thinkingLevel") != self.effort:
+            raise RpcError("Pi thinking level read-back does not match the frozen effort")
         levels = self.rpc.command({"type": "get_available_thinking_levels"})
         available = ((levels.get("data") or {}).get("levels") or [])
         if self.effort not in available:
@@ -190,6 +248,7 @@ class PiAcp:
 
     def prompt(self, text: str, emit) -> str:
         assert self.rpc
+        self.cancelled.clear()
         self.rpc.command({"type": "prompt", "message": text})
         while True:
             message = self.rpc.read()
@@ -200,6 +259,8 @@ class PiAcp:
                 if isinstance(delta, str) and delta:
                     emit(delta)
             if kind == "agent_end":
+                if self.cancelled.is_set():
+                    return "cancelled"
                 if message.get("error"):
                     return "refusal"
                 return "end_turn"
@@ -208,18 +269,30 @@ class PiAcp:
 
     def cancel(self) -> None:
         if self.rpc:
+            self.cancelled.set()
             self.rpc.command({"type": "abort"})
 
 
 def serve() -> int:
     client = NdjsonRpc(sys.stdout, sys.stdin)
     agent = PiAcp()
+    output_lock = threading.Lock()
+    prompt_worker = None
+    original_send = client.send
+    def send(message):
+        with output_lock:
+            original_send(message)
+    client.send = send
     try:
         while True:
             message = client.read()
             method = message.get("method")
             request_id = message.get("id")
             params = message.get("params") or {}
+            if prompt_worker is not None and prompt_worker.is_alive() and method != "session/cancel":
+                if request_id is not None:
+                    client.send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": "session prompt is already running"}})
+                continue
             if method == "initialize":
                 client.send(
                     {
@@ -239,7 +312,7 @@ def serve() -> int:
                 )
                 continue
             if method == "session/new":
-                agent.start()
+                agent.start(servers=params.get("mcpServers", []))
                 client.send(
                     {
                         "jsonrpc": "2.0",
@@ -255,7 +328,7 @@ def serve() -> int:
                 session_path = str(params.get("sessionId") or "")
                 if not session_path or not Path(session_path).is_file():
                     raise RpcError("pi session file is missing; refusing to open a new session")
-                agent.start(session_path)
+                agent.start(session_path, servers=params.get("mcpServers", []))
                 client.send(
                     {
                         "jsonrpc": "2.0",
@@ -281,6 +354,8 @@ def serve() -> int:
                 )
                 continue
             if method == "session/prompt":
+                if params.get("sessionId") != agent.session_id:
+                    raise RpcError("prompt sessionId does not match the active session")
                 text = str((params.get("prompt") or [{}])[0].get("text") or "")
 
                 def emit(chunk: str) -> None:
@@ -295,10 +370,18 @@ def serve() -> int:
                         },
                     )
 
-                reason = agent.prompt(text, emit)
-                client.send({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": reason}})
+                def run_prompt(text=text, request_id=request_id):
+                    try:
+                        reason = agent.prompt(text, emit)
+                        client.send({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": reason}})
+                    except (RpcError, OSError) as exc:
+                        client.send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": str(exc)}})
+                prompt_worker = threading.Thread(target=run_prompt, daemon=True)
+                prompt_worker.start()
                 continue
             if method == "session/cancel":
+                if params.get("sessionId") != agent.session_id:
+                    raise RpcError("cancel sessionId does not match the active session")
                 agent.cancel()
                 continue
             if request_id is not None:

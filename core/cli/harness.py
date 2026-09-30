@@ -55,6 +55,8 @@ class HarnessManifest:
     contract: str = "v1"
     credentials: tuple[CredentialSpec, ...] = ()
     acp: AcpSpec | None = None
+    auth_schema: str = ""
+    mcp_recording: str = ""
 
     @property
     def requires(self) -> tuple[str, ...]:
@@ -143,6 +145,9 @@ def parse_manifest(data: Any) -> HarnessManifest:
     if contract not in {"v1", "v2"}:
         raise ValueError(f"harness.json contract must be v1 or v2: {contract!r}")
     credentials: list[CredentialSpec] = []
+    auth_schema = str(data.get("auth_schema") or "")
+    if auth_schema not in {"", "vulnharness.auth/v1"}:
+        raise ValueError(f"unsupported authentication schema: {auth_schema}")
     raw_credentials = data.get("credentials", [])
     if not isinstance(raw_credentials, list):
         raise ValueError("harness.json credentials must be a list")
@@ -154,6 +159,11 @@ def parse_manifest(data: Any) -> HarnessManifest:
         if not isinstance(writeback, list) or any(not isinstance(field, str) for field in writeback):
             raise ValueError(f"credential {name} writeback must be a list of fields")
         credentials.append(CredentialSpec(name=name, writeback=tuple(writeback)))
+    if auth_schema and (len(credentials) != 1 or credentials[0].name != "auth.json" or credentials[0].writeback):
+        raise ValueError("unified API-key authentication requires only auth.json and no credential writeback")
+    mcp_recording = str(data.get("mcp_recording") or "")
+    if mcp_recording not in {"", "relay-v1"}:
+        raise ValueError(f"unsupported MCP recording: {mcp_recording}")
     acp = None
     raw_acp = data.get("acp")
     if raw_acp is not None:
@@ -180,6 +190,8 @@ def parse_manifest(data: Any) -> HarnessManifest:
         contract=contract,
         credentials=tuple(credentials),
         acp=acp,
+        auth_schema=auth_schema,
+        mcp_recording=mcp_recording,
     )
 
 

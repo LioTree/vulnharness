@@ -20,6 +20,8 @@ V2_MANIFEST = HarnessManifest(
     contract="v2",
     credentials=(CredentialSpec("auth.json"),),
     acp=AcpSpec(("codex", "app-server")),
+    auth_schema="vulnharness.auth/v1",
+    mcp_recording="relay-v1",
 )
 
 
@@ -59,6 +61,7 @@ def create_fixture(root: Path) -> tuple[Path, Path, Path, Path]:
     profile = home / "profiles" / "codex"
     profile.mkdir(parents=True)
     (profile / "auth.json").write_text("{}\n", encoding="utf-8")
+    (home / "auth.json").write_text(json.dumps({"schema": "vulnharness.auth/v1", "providers": {"grok-oauth": {"type": "api_key", "key": "fixture-key"}}}))
     fetch = root / "fetch.sh"
     fetch.write_text(
         "#!/bin/sh\n"
@@ -136,9 +139,9 @@ class ExperimentFileCliTest(unittest.TestCase):
                 run_dir = Path(first["run_dir"])
                 engine_dir = Path(first["engine_dir"])
                 self.assertEqual((run_dir / "fetch.sh").read_bytes(), fetch.read_bytes())
-                self.assertEqual(
-                    (engine_dir / "experiment-file.json").read_bytes(), config.read_bytes()
-                )
+                self.assertFalse((engine_dir / "experiment-file.json").exists())
+                self.assertFalse((engine_dir / "credential-writeback.json").exists())
+                self.assertEqual(json.loads((engine_dir / "experiment.json").read_text())["prompt"], "Say what you observe.\n")
                 first_provenance = json.loads((run_dir / "provenance.json").read_text())
                 original_provenance_bytes = (run_dir / "provenance.json").read_bytes()
                 self.assertTrue(first_provenance["fetch_used"])
@@ -151,8 +154,7 @@ class ExperimentFileCliTest(unittest.TestCase):
                 task_dir = run_dir.parent.parent
                 original_condition = {path.name: path.read_bytes() for path in task_dir.iterdir() if path.is_file()}
                 self.assertEqual(condition_id_v2({name: data.decode() for name, data in original_condition.items()}), first["condition"])
-                project = json.loads((home / "runs" / first["target_id"] / "project.json").read_text())
-                self.assertNotIn("skills", project)
+                self.assertFalse((home / "runs" / first["target_id"] / "project.json").exists())
 
                 readme = root / "README.md"
                 readme.write_text("# Local test case\n", encoding="utf-8")
@@ -187,7 +189,7 @@ class ExperimentFileCliTest(unittest.TestCase):
                 document = json.loads(config.read_text(encoding="utf-8"))
                 document["providers"]["grok-oauth"]["base_url"] = "https://another.example/v1"
                 write_input(config, document)
-                with self.assertRaisesRegex(SystemExit, "different experiment-file bytes"):
+                with self.assertRaisesRegex(SystemExit, "effective experiment configuration changed"):
                     self.run_up(home, target, config, "--fetch", str(fetch))
                 self.assertEqual(fetch_calls.read_text(encoding="utf-8"), "fetched\n")
                 self.assertEqual(
@@ -214,6 +216,37 @@ class ExperimentFileCliTest(unittest.TestCase):
                     {path.name: path.read_bytes() for path in task_dir.iterdir() if path.is_file()},
                     original_condition,
                 )
+
+    def test_environment_is_frozen_per_run_and_repeat_not_per_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, config, _ = create_fixture(Path(tmp))
+            self.assertEqual(self.run_up(home, target, config, "--run-id", "one"), 0)
+            def record(name):
+                buckets = json.loads((home / "index.json").read_text())["runs"].values()
+                item = next(item for bucket in buckets for item in bucket.values() if item["run_id"] == name)
+                return json.loads((Path(item["engine_dir"]) / "experiment.json").read_text())
+            original = record("one")
+            machine = json.loads((home / "config.json").read_text())
+            machine["runtime"] = "another-runtime"
+            machine["extra_hosts"] = ["example:127.0.0.1"]
+            (home / "config.json").write_text(json.dumps(machine))
+            self.assertEqual(self.run_up(home, target, config, "--run-id", "one"), 0)
+            self.assertEqual(record("one"), original)
+            self.assertEqual(self.run_up(home, target, config, "--new", "--run-id", "two"), 0)
+            self.assertEqual(record("two")["environment"], original["environment"])
+            self.assertEqual(self.run_up(home, target, config, "--new", "--run-id", "three", "--refresh-environment"), 0)
+            self.assertEqual(record("three")["environment"]["runtime"], "another-runtime")
+            with self.assertRaisesRegex(SystemExit, "run environment changed"):
+                self.run_up(home, target, config, "--run-id", "one", "--refresh-environment")
+
+    def test_whitespace_changes_and_cli_resume_use_same_effective_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, config, _ = create_fixture(Path(tmp))
+            self.assertEqual(self.run_up(home, target, config, "--run-id", "one"), 0)
+            config.write_text(json.dumps(json.loads(config.read_text()), separators=(",", ":")))
+            self.assertEqual(self.run_up(home, target, config, "--run-id", "one"), 0)
+            with patch("cli.main.read_manifest", return_value=V2_MANIFEST), patch("cli.main.image_digest", return_value="sha256:unit-test"), patch("cli.main.run_container_names", return_value=[]):
+                self.assertEqual(main(["up", "--home", str(home), "--target", str(target), "--run-id", "one", "--no-start"]), 0)
 
 
 if __name__ == "__main__":

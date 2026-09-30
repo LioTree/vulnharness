@@ -9,10 +9,10 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-DEFAULT_PI_IMAGE = "vulnharness-pi:0.85.1"
+DEFAULT_PI_IMAGE = "vulnharness-pi:0.85.1-v2-r1"
 DEFAULT_HARNESS = "pi"
 DEFAULT_RUNTIME = "sysbox-runc"
-DEFAULT_EXTRA_HOSTS = ("grok-oauth:172.20.0.1",)
+DEFAULT_EXTRA_HOSTS = ()
 HARNESS_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
 GIT_URL = re.compile(r"^(https?://|ssh://|git@|file://)")
 
@@ -71,6 +71,7 @@ def default_config() -> dict[str, Any]:
         "extra_hosts": list(DEFAULT_EXTRA_HOSTS),
         "harnesses": {DEFAULT_HARNESS: DEFAULT_PI_IMAGE},
         "mounts": [],
+        "providers": {},
     }
 
 
@@ -90,6 +91,10 @@ class Home:
     @property
     def index_path(self) -> Path:
         return self.root / "index.json"
+
+    @property
+    def auth_path(self) -> Path:
+        return self.root / "auth.json"
 
     @property
     def runs_root(self) -> Path:
@@ -163,7 +168,7 @@ class Home:
                         'set "harnesses": {"pi": "<image tag>"}'
                     )
                 cfg.update(data)
-        hosts = cfg.get("extra_hosts") or list(DEFAULT_EXTRA_HOSTS)
+        hosts = cfg.get("extra_hosts", list(DEFAULT_EXTRA_HOSTS))
         cfg["extra_hosts"] = [str(h) for h in hosts]
         mounts = cfg.get("mounts")
         cfg["mounts"] = list(mounts) if isinstance(mounts, list) else []

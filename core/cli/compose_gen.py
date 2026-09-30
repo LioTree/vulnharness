@@ -173,7 +173,7 @@ def render_compose(
     lines.append("        volumes:\n")
     secrets_source = credential_dir if credential_dir is not None else profile
     lines.append(
-        _bind(secrets_source, "/run/vulnharness/secrets", read_only=False, create_host_path=False)
+        _bind(secrets_source, "/run/vulnharness/secrets", read_only=credential_dir is not None, create_host_path=False)
     )
     for item in files:
         lines.append(

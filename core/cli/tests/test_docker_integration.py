@@ -21,9 +21,9 @@ IMAGES = {
     "opencode": os.environ.get("VULNHARNESS_OPENCODE_TAG", "vulnharness-opencode:1.18.32"),
 }
 V2_IMAGES = {
-    "pi": os.environ.get("VULNHARNESS_PI_V2_TAG", "vulnharness-pi:0.85.1-v2"),
-    "codex": os.environ.get("VULNHARNESS_CODEX_V2_TAG", "vulnharness-codex:0.145.0-acp1.1.9-r1"),
-    "opencode": os.environ.get("VULNHARNESS_OPENCODE_V2_TAG", "vulnharness-opencode:1.18.32-v2"),
+    "pi": os.environ.get("VULNHARNESS_PI_V2_TAG", "vulnharness-pi:0.85.1-v2-r1"),
+    "codex": os.environ.get("VULNHARNESS_CODEX_V2_TAG", "vulnharness-codex:0.145.0-acp1.1.9-r2"),
+    "opencode": os.environ.get("VULNHARNESS_OPENCODE_V2_TAG", "vulnharness-opencode:1.18.32-v2-r1"),
 }
 CODEX_FACADE_IMAGE = os.environ.get("VULNHARNESS_CODEX_FACADE_TAG", "vulnharness-codex:0.145.0-v2")
 ENABLED = os.environ.get("VULNHARNESS_DOCKER_INTEGRATION") == "1"
@@ -124,6 +124,9 @@ class DockerIntegrationTest(unittest.TestCase):
 
             for harness, image in IMAGES.items():
                 with self.subTest(harness=harness):
+                    inspect = subprocess.run(["docker", "image", "inspect", image], capture_output=True, text=True)
+                    if inspect.returncode != 0:
+                        self.skipTest(f"local image is not available: {image}")
                     runtime = root / harness
                     trajectory = runtime / "trajectory"
                     command_dir = runtime / "launch"
@@ -274,8 +277,8 @@ print("offline-native-config-ok " + harness)
             (secrets_dir / "auth.json").write_text(
                 json.dumps(
                     {
-                        "grok-oauth": {"type": "api_key", "key": "offline-dummy-not-a-credential"},
-                        "OPENAI_API_KEY": "offline-dummy-not-a-credential",
+                        "schema": "vulnharness.auth/v1",
+                        "providers": {"grok-oauth": {"type": "api_key", "key": "offline-dummy-not-a-credential"}},
                     }
                 ),
                 encoding="utf-8",
@@ -349,8 +352,8 @@ print("offline-native-config-ok " + harness)
             (secrets / "auth.json").write_text(
                 json.dumps(
                     {
-                        "grok-oauth": {"type": "api_key", "key": "offline-dummy-not-a-credential"},
-                        "OPENAI_API_KEY": "offline-dummy-not-a-credential",
+                        "schema": "vulnharness.auth/v1",
+                        "providers": {"grok-oauth": {"type": "api_key", "key": "offline-dummy-not-a-credential"}},
                     }
                 ),
                 encoding="utf-8",
