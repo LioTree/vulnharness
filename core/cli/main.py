@@ -623,19 +623,16 @@ def cmd_up_v2(
     return 0
 
 
-def record_human_followup(run_dir: Path, text: str) -> None:
-    """Record a later human message. prompt.md stays the first prompt."""
-    path = run_dir / "human-followups.jsonl"
-    line = json.dumps({"text": text}, ensure_ascii=False)
-    existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
-    if existing and existing[-1] == line:
-        return
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(line + "\n")
-
-
 def cmd_follow_up(args: argparse.Namespace) -> int:
     import secrets
+
+    from cli.followup import (
+        FollowUpError,
+        acquire_follow_up_lock,
+        commit_followup_ledger,
+        follow_up_ready,
+        release_follow_up_lock,
+    )
 
     home = home_from_args(args)
     ref = resolve_existing_ref(home, args)
@@ -649,7 +646,34 @@ def cmd_follow_up(args: argparse.Namespace) -> int:
     first = ref.run_dir.parent.parent / "prompt.md"
     if first.is_file() and text == first.read_text(encoding="utf-8"):
         raise SystemExit("error: follow-up must not replay the first prompt")
-    record_human_followup(ref.run_dir, text)
+    lock = None
+    try:
+        lock = acquire_follow_up_lock(ref.run_dir)
+        status_path = ref.run_dir / "acp-status.json"
+        if not status_path.is_file():
+            raise FollowUpError("follow-up requires a finished prompt status")
+        follow_up_ready(json.loads(status_path.read_text(encoding="utf-8")))
+        saved_session = str(json.loads(session_path.read_text(encoding="utf-8")).get("sessionId") or "")
+        if not saved_session:
+            raise FollowUpError("saved ACP session has no sessionId; refusing to send")
+        _launch_follow_up(args, ref, text_path, saved_session, secrets.token_hex(16))
+        status = json.loads(status_path.read_text(encoding="utf-8"))
+        commit_followup_ledger(ref.run_dir, text=text, session_id=saved_session, status=status)
+    except FollowUpError as exc:
+        raise SystemExit(f"error: {exc}") from exc
+    finally:
+        release_follow_up_lock(lock)
+    print(f"[ok] follow-up finished {ref.run_dir}", file=sys.stderr)
+    return 0
+
+
+def _launch_follow_up(
+    args: argparse.Namespace,
+    ref,
+    text_path: Path,
+    saved_session: str,
+    token: str,
+) -> None:
     provenance = json.loads((ref.run_dir / "provenance.json").read_text(encoding="utf-8"))
     recorded = provenance.get("image")
     image = recorded.get("tag") if isinstance(recorded, dict) else str(recorded or "")
@@ -676,7 +700,20 @@ def cmd_follow_up(args: argparse.Namespace) -> int:
         time.sleep(1)
     if not ready_ok:
         raise SystemExit(f"error: {ref.project} did not become v2-ready")
-    token = secrets.token_hex(16)
+    _status_file = ref.run_dir / "acp-status.json"
+    _status_file.write_text(
+        json.dumps(
+            {
+                "schema": "vulnharness.acp-status/v2",
+                "phase": "follow-up-started",
+                "sessionId": saved_session,
+                "token": token,
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     log_handle = (ref.run_dir / "acp-driver.log").open("a", encoding="utf-8")
     subprocess.Popen(
         [
@@ -712,10 +749,10 @@ def cmd_follow_up(args: argparse.Namespace) -> int:
         accept={"follow-up-finished", "error"},
         timeout=7200,
     )
-    if status.get("phase") != "follow-up-finished":
+    if status.get("phase") != "follow-up-finished" or not status.get("stopReason"):
         raise SystemExit(f"error: follow-up failed: {status.get('error')}")
-    print(f"[ok] follow-up finished {ref.run_dir}", file=sys.stderr)
-    return 0
+    if status.get("sessionId") != saved_session:
+        raise SystemExit("error: follow-up finished against a different session")
 
 
 def cmd_up(args: argparse.Namespace) -> int:

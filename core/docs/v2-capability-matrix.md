@@ -18,7 +18,7 @@ Not condition factors:
 - harness-native system prompts and tool implementations (image factor; not independently alignable)
 - credentials
 
-A required role whose model or effort differs from main is not an ACP subagent API. Codex 0.144.1 spawn still selects the child model at call time, so a different role is rejected as unsupported instead of falling back to main. Pi writes a user-level agent file with `model: provider/id:effort` and loads the image's real subagent extension. OpenCode writes `agent.subagent.model` and `variant`. An isolated smoke with main `grok-oauth/grok-4.6` effort `low` and role `grok-oauth/grok-4.7` effort `high` confirmed the child model in the Pi tool result and the OpenCode subagent message. That does not mean the model will call the child on every task.
+A required role whose model or effort differs from main is not an ACP subagent API. Codex 0.144.1 spawn still selects the child model at call time, so a different role is rejected as unsupported instead of falling back to main. Pi writes a user-level agent file with `model: provider/id:effort` and loads the image's real subagent extension. OpenCode writes `agent.subagent.model` and `variant`. An isolated smoke with main `grok-oauth/grok-4.6` effort `low` and role `grok-oauth/grok-4.7` effort `high` confirmed the Pi child model in `toolResult.details.results[].messages[]`. Pi child effort is configured `high` in the role file and is not independently read back: model confirmed, child effort configured high not independently read back. That is not an ACP child-effort readback. OpenCode's subagent message recorded variant `high`. The model will not necessarily call the child on every task.
 
 ## Adapters
 

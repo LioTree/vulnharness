@@ -152,6 +152,11 @@ def run(args: argparse.Namespace, *, opener=None) -> int:
         prompt = Path(follow_up).read_text(encoding="utf-8") if follow_up else Path(args.prompt).read_text(encoding="utf-8")
         if follow_up and not prompt.strip():
             raise AcpError("follow-up text is empty")
+        if args.resume and session_id != resume_id:
+            raise AcpError("refusing to prompt a different session than the saved one")
+        echoed = str(session.get("sessionId") or "")
+        if args.resume and echoed and echoed != resume_id:
+            raise AcpError("refusing to prompt a different session than the saved one")
         result = client.prompt(session_id, prompt)
         _status(
             status_path,
@@ -160,6 +165,7 @@ def run(args: argparse.Namespace, *, opener=None) -> int:
                 "verified": True,
                 "phase": "follow-up-finished" if follow_up else "prompt-finished",
                 "stopReason": result.get("stopReason"),
+                "sessionId": session_id,
                 "model": verified["model"],
                 "effort": verified["effort"],
                 "mcp_tools": [item["name"] for item in tools],

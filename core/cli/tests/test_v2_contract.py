@@ -827,7 +827,8 @@ class VerifyOnlyAndProbeTests(unittest.TestCase):
             self.assertEqual(sent, ["SECOND\n"])
             status = json.loads((root / "acp-status.json").read_text(encoding="utf-8"))
             self.assertEqual(status["phase"], "follow-up-finished")
-            self.assertEqual(json.loads((root / "acp-session.json").read_text())["sessionId"], "real")
+            self.assertEqual(status["sessionId"], "real")
+            self.assertFalse((root / "human-followups.jsonl").exists())
 
     def test_cli_verify_only_no_start_does_not_launch_or_prompt(self) -> None:
         from unittest.mock import patch
@@ -882,6 +883,213 @@ class VerifyOnlyAndProbeTests(unittest.TestCase):
             compose.assert_not_called()
             self.assertFalse(list((home / "runs").rglob("acp-session.json")))
             self.assertFalse(list((home / "runs").rglob("acp-status.json")))
+
+
+class FollowUpLedgerTests(unittest.TestCase):
+    def test_ledger_waits_for_stop_reason_and_allows_duplicate_text(self) -> None:
+        from cli.followup import FollowUpError, commit_followup_ledger, follow_up_ready
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(FollowUpError):
+                follow_up_ready({"phase": "prompt-started"})
+            with self.assertRaises(FollowUpError):
+                commit_followup_ledger(
+                    root,
+                    text="SECOND\n",
+                    session_id="real",
+                    status={"phase": "error", "sessionId": "real"},
+                )
+            self.assertFalse((root / "human-followups.jsonl").exists())
+            with self.assertRaises(FollowUpError):
+                commit_followup_ledger(
+                    root,
+                    text="SECOND\n",
+                    session_id="real",
+                    status={"phase": "follow-up-finished", "stopReason": "end_turn", "sessionId": "other"},
+                )
+            self.assertFalse((root / "human-followups.jsonl").exists())
+            done = {"phase": "follow-up-finished", "stopReason": "end_turn", "sessionId": "real"}
+            commit_followup_ledger(root, text="SECOND\n", session_id="real", status=done)
+            commit_followup_ledger(root, text="SECOND\n", session_id="real", status=done)
+            lines = (root / "human-followups.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 2)
+            from cli.followup import successful_prompt_count
+
+            transcript = (
+                '{"direction":"response","method":"session/prompt","result":{"stopReason":"end_turn"}}\n'
+                '{"direction":"request","method":"session/prompt","params":{"text":"failed"}}\n'
+            )
+            self.assertEqual(successful_prompt_count(transcript), 1)
+
+    def test_concurrent_follow_up_does_not_send_to_another_session(self) -> None:
+        import threading
+
+        from cli.followup import FollowUpError, acquire_follow_up_lock, follow_up_ready, release_follow_up_lock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "acp-status.json").write_text('{"phase": "prompt-finished"}\n', encoding="utf-8")
+            sent = []
+            started = threading.Event()
+
+            def hold(session_id: str) -> None:
+                lock = acquire_follow_up_lock(root)
+                follow_up_ready(json.loads((root / "acp-status.json").read_text(encoding="utf-8")))
+                sent.append(session_id)
+                started.set()
+                threading.Event().wait(0.2)
+                release_follow_up_lock(lock)
+
+            worker = threading.Thread(target=hold, args=("real",))
+            worker.start()
+            self.assertTrue(started.wait(1))
+            with self.assertRaises(FollowUpError):
+                lock = acquire_follow_up_lock(root)
+                release_follow_up_lock(lock)
+                sent.append("other")
+            worker.join()
+            self.assertEqual(sent, ["real"])
+
+    def test_driver_refuses_a_different_resumed_session(self) -> None:
+        from argparse import Namespace
+
+        from cli.acp_driver import run
+
+        sent = []
+
+        class Fake:
+            pending_permission = None
+
+            def initialize(self):
+                return {"agentCapabilities": {"loadSession": True}}
+
+            def can_load(self):
+                return True
+
+            def load_session(self, session_id, cwd, servers):
+                return {"sessionId": "other", "configOptions": []}
+
+            def verify_model_effort(self, session, model, effort, session_id=""):
+                return {"model": model, "effort": effort}
+
+            def prompt(self, session_id, text):
+                sent.append(session_id)
+                return {"stopReason": "end_turn"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "acp-session.json").write_text('{"sessionId": "real"}\n', encoding="utf-8")
+            (root / "second.md").write_text("SECOND\n", encoding="utf-8")
+            experiment_path = root / "experiment.json"
+            experiment_path.write_text(
+                json.dumps({"models": {"main": {"id": "grok-oauth/grok-4.6", "effort": "low"}}, "mcp": {"servers": []}}),
+                encoding="utf-8",
+            )
+            args = Namespace(
+                run_dir=str(root),
+                experiment=str(experiment_path),
+                mcp_log=str(root / "missing.jsonl"),
+                prompt=str(root / "first.md"),
+                container="unused",
+                command_json="[]",
+                resume=True,
+                verify_only=False,
+                status_token="tok",
+                status_file="",
+                follow_up=str(root / "second.md"),
+            )
+            self.assertEqual(run(args, opener=Fake), 2)
+            self.assertEqual(sent, [])
+            self.assertFalse((root / "human-followups.jsonl").exists())
+
+    def test_save_copies_matching_ledger_and_refuses_inflight_or_mismatch(self) -> None:
+        from cli.experiment import condition_bodies_v2, condition_id_v2, write_condition_v2
+        from cli.followup import acquire_follow_up_lock, release_follow_up_lock
+        from cli.run_store import RunRef
+        from cli.save import save_catalog
+
+        def layout(root: Path, *, status: str, transcript: str, ledger: str | None):
+            files = condition_bodies_v2(
+                image="vulnharness-pi:0.85.1-v2",
+                models={"main": {"id": "grok-oauth/grok-4.6", "effort": "xhigh"}, "roles": {}},
+                prompt="FIRST\n",
+                skills="skill path\n",
+                mcp={"servers": []},
+            )
+            condition_dir = root / "tasks" / condition_id_v2(files)
+            write_condition_v2(condition_dir, files)
+            run_dir = condition_dir / "runs" / "r1"
+            (run_dir / "trajectory").mkdir(parents=True)
+            (run_dir / "trajectory" / "trace.txt").write_text("trace\n", encoding="utf-8")
+            (run_dir / "acp-status.json").write_text(status, encoding="utf-8")
+            (run_dir / "acp-session.json").write_text('{"sessionId": "real"}\n', encoding="utf-8")
+            (run_dir / "acp.jsonl").write_text(transcript, encoding="utf-8")
+            if ledger is not None:
+                (run_dir / "human-followups.jsonl").write_text(ledger, encoding="utf-8")
+            (root / "README.md").write_text("# Case\n", encoding="utf-8")
+            (root / "src").mkdir()
+            ref = RunRef(
+                target=root / "src",
+                target_id="t",
+                name="t",
+                run_id="r1",
+                run_dir=run_dir,
+                engine_dir=root / "engine",
+                project="vh-t-r1",
+            )
+            return ref, condition_dir
+
+        prompt = (
+            '{"direction":"response","method":"session/prompt","result":{"stopReason":"end_turn"}}\n'
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref, condition_dir = layout(root, status='{"phase":"prompt-finished"}\n', transcript=prompt, ledger=None)
+            catalog = save_catalog(ref, root / "catalog", readme=root / "README.md", condition_dir=condition_dir)
+            self.assertFalse((catalog / "human-followups.jsonl").exists())
+            self.assertFalse((catalog / "result").exists())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ledger = '{"text":"SECOND\\n","sessionId":"real","stopReason":"end_turn"}\n'
+            ref, condition_dir = layout(
+                root,
+                status='{"phase":"follow-up-finished"}\n',
+                transcript=prompt + prompt,
+                ledger=ledger,
+            )
+            catalog = save_catalog(ref, root / "catalog", readme=root / "README.md", condition_dir=condition_dir)
+            self.assertEqual((catalog / "human-followups.jsonl").read_text(encoding="utf-8"), ledger)
+            self.assertFalse((catalog / "interaction").exists())
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref, condition_dir = layout(
+                root,
+                status='{"phase":"prompt-started"}\n',
+                transcript=prompt,
+                ledger=None,
+            )
+            with self.assertRaises(SystemExit):
+                save_catalog(ref, root / "catalog", readme=root / "README.md", condition_dir=condition_dir)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref, condition_dir = layout(
+                root,
+                status='{"phase":"prompt-finished"}\n',
+                transcript=prompt,
+                ledger='{"text":"SECOND\\n","sessionId":"real","stopReason":"end_turn"}\n',
+            )
+            with self.assertRaises(SystemExit):
+                save_catalog(ref, root / "catalog", readme=root / "README.md", condition_dir=condition_dir)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ref, condition_dir = layout(root, status='{"phase":"prompt-finished"}\n', transcript=prompt, ledger=None)
+            held = acquire_follow_up_lock(ref.run_dir)
+            try:
+                with self.assertRaises(SystemExit):
+                    save_catalog(ref, root / "catalog", readme=root / "README.md", condition_dir=condition_dir)
+            finally:
+                release_follow_up_lock(held)
 
 
 if __name__ == "__main__":

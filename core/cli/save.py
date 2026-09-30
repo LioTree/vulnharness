@@ -7,6 +7,13 @@ import subprocess
 import tarfile
 from pathlib import Path
 
+from cli.followup import (
+    FollowUpError,
+    LEDGER,
+    acquire_follow_up_lock,
+    assert_followup_archive_consistent,
+    release_follow_up_lock,
+)
 from cli.condition import FILE_ORDER, read_condition
 from cli.experiment import V2_FILES, is_v2_condition, read_condition_v2
 from cli.run_store import RunRef
@@ -101,23 +108,31 @@ def save_catalog(
     catalog_run = task_dir / "runs" / ref.run_id
     if catalog_run.exists():
         raise SystemExit(f"error: catalog run already exists: {catalog_run}")
-    catalog_run.mkdir(parents=True)
-    digest = ref.run_dir / "image.digest"
-    if digest.is_file():
-        shutil.copyfile(digest, catalog_run / "image.digest")
-    skills_digest = ref.run_dir / "skills.digest"
-    if skills_digest.is_file() and skills_digest.stat().st_size:
-        shutil.copyfile(skills_digest, catalog_run / "skills.digest")
-    provenance = ref.run_dir / "provenance.json"
-    if provenance.is_file():
-        shutil.copyfile(provenance, catalog_run / "provenance.json")
-    for extra in ("experiment-public.json", "acp-status.json", "acp-session.json", "acp.jsonl"):
-        source = ref.run_dir / extra
-        if source.is_file():
-            shutil.copyfile(source, catalog_run / extra)
-    pack_tree(ref.run_dir / "trajectory", catalog_run / "trajectory.tar.gz")
-    pack_tree(ref.run_dir / "artifacts", catalog_run / "artifacts.tar.gz")
-    note = ensure_lfs_attributes(vuln_dir)
-    if note:
-        print(f"[warn] {note}")
-    return catalog_run
+    lock = None
+    try:
+        lock = acquire_follow_up_lock(ref.run_dir)
+        assert_followup_archive_consistent(ref.run_dir)
+        catalog_run.mkdir(parents=True)
+        digest = ref.run_dir / "image.digest"
+        if digest.is_file():
+            shutil.copyfile(digest, catalog_run / "image.digest")
+        skills_digest = ref.run_dir / "skills.digest"
+        if skills_digest.is_file() and skills_digest.stat().st_size:
+            shutil.copyfile(skills_digest, catalog_run / "skills.digest")
+        provenance = ref.run_dir / "provenance.json"
+        if provenance.is_file():
+            shutil.copyfile(provenance, catalog_run / "provenance.json")
+        for extra in ("experiment-public.json", "acp-status.json", "acp-session.json", "acp.jsonl", LEDGER):
+            source = ref.run_dir / extra
+            if source.is_file():
+                shutil.copyfile(source, catalog_run / extra)
+        pack_tree(ref.run_dir / "trajectory", catalog_run / "trajectory.tar.gz")
+        pack_tree(ref.run_dir / "artifacts", catalog_run / "artifacts.tar.gz")
+        note = ensure_lfs_attributes(vuln_dir)
+        if note:
+            print(f"[warn] {note}")
+        return catalog_run
+    except FollowUpError as exc:
+        raise SystemExit(f"error: {exc}") from exc
+    finally:
+        release_follow_up_lock(lock)
