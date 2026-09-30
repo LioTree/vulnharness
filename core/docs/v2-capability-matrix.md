@@ -50,4 +50,9 @@ These Pi and Codex adapters are not native ACP binaries. Live validation counts 
 - writing back API keys; only `access`, `refresh`, and `expires` may be written back, and only when the harness declares them
 - treating differing prompts, skills, routing, or MCP as an image-only comparison. An image-tag change with those other condition files unchanged is an image-only intervention; native system prompts are inside the image factor. Effective model behavior is still displayed and is not assumed equal.
 
+Native subagent roles, role instructions, tool permissions, and delegation are
+also part of the image factor. Only the declared main/required-child model and
+effort routing is a separate `models` factor; no portable `agents` factor is
+needed or supported.
+
 Current image tags for this contract: `vulnharness-pi:0.85.1-v2`, `vulnharness-codex:0.145.0-v2`, and `vulnharness-opencode:1.18.32-v2`. The 0.144.1 Codex image and legacy four-file conditions remain unchanged.

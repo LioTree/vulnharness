@@ -89,14 +89,13 @@ the input file again.
 
 ## Deliberately not in V2
 
-V2 has no portable file format for an agent's role description/system
-instruction, tools, delegation policy, or prompt-injection precedence. The
-loader rejects `agents` and `behavior`; it will not silently hash these under
-the existing six-file schema or pretend that different native harness features
-are equivalent. The present model role only routes one required native child
-model and effort. A new independently aligned `agents` factor and V3 schema,
-or a decision to keep such behavior image-native, needs an explicit contract
-decision before implementation.
+Subagent role descriptions, system instructions, tool permissions, and native
+delegation behavior belong to the harness image factor by design; the
+experiment does not attempt to align them across harnesses. The loader rejects
+`agents` and `behavior` rather than silently treating them as portable inputs.
+The `models.roles.subagent` entry independently pins only the required child
+model and effort, not the child's behavior. No separate agent-definition factor
+or V3 schema is planned for this contract.
 
 The Codex child route remains distinct from child execution success: the
 known external `/v1/responses` rejection of encrypted Codex child content is a
