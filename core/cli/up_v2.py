@@ -77,6 +77,11 @@ def stage_mcp(document: dict[str, Any], dest: Path) -> dict[str, Any]:
             seen[target_name] = source
             shutil.copyfile(source, dest / target_name)
             digest = hashlib.sha256((dest / target_name).read_bytes()).hexdigest()
+            expected = item.get("content_sha256")
+            if expected and expected != digest:
+                raise ExperimentError(
+                    f"MCP content hash mismatch for {source}; refusing to replace the declared pin"
+                )
             item["content_sha256"] = digest
             item["args"] = [f"/run/vulnharness/mcp/{target_name}"]
             item["command"] = item.get("command") or "python3"

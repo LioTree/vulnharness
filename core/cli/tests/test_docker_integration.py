@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
+from cli.experiment import SCHEMA, models_document, pin_mcp
 from cli.compose_gen import write_compose
 from cli.harness import read_manifest
 from cli.home import Home
@@ -15,6 +18,11 @@ IMAGES = {
     "pi": os.environ.get("VULNHARNESS_PI_TAG", "vulnharness-pi:0.85.1"),
     "codex": os.environ.get("VULNHARNESS_CODEX_TAG", "vulnharness-codex:0.144.1"),
     "opencode": os.environ.get("VULNHARNESS_OPENCODE_TAG", "vulnharness-opencode:1.18.32"),
+}
+V2_IMAGES = {
+    "pi": os.environ.get("VULNHARNESS_PI_V2_TAG", "vulnharness-pi:0.85.1-v2"),
+    "codex": os.environ.get("VULNHARNESS_CODEX_V2_TAG", "vulnharness-codex:0.145.0-v2"),
+    "opencode": os.environ.get("VULNHARNESS_OPENCODE_V2_TAG", "vulnharness-opencode:1.18.32-v2"),
 }
 ENABLED = os.environ.get("VULNHARNESS_DOCKER_INTEGRATION") == "1"
 
@@ -171,6 +179,147 @@ class DockerIntegrationTest(unittest.TestCase):
                         self.assertIn("opencode --continue --pure --auto", contents)
                         self.assertNotIn("opencode run", contents)
                         self.assertIn("grok-oauth/grok-4.6", contents)
+
+    def test_v2_experiment_compiles_in_each_local_image_without_network(self) -> None:
+        probe = Path(__file__).resolve().parents[2] / "mcp" / "probe.py"
+        probe_bytes = probe.read_bytes()
+        mcp = pin_mcp(
+            {
+                "servers": [
+                    {
+                        "name": "probe",
+                        "command": "python3",
+                        "args": ["/run/vulnharness/mcp/probe.py"],
+                        "content_sha256": hashlib.sha256(probe_bytes).hexdigest(),
+                        "env": [
+                            {
+                                "name": "VULNHARNESS_MCP_LOG",
+                                "value": "/var/lib/vulnharness/trajectory/mcp-probe.jsonl",
+                            }
+                        ],
+                        "tools": [
+                            {
+                                "name": "vulnharness_probe",
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {
+                                        "nonce": {
+                                            "type": "string",
+                                            "description": "Caller-supplied nonce",
+                                        }
+                                    },
+                                    "required": ["nonce"],
+                                    "additionalProperties": False,
+                                },
+                            }
+                        ],
+                    }
+                ]
+            }
+        )
+        models = models_document(
+            "grok-oauth/grok-4.6",
+            "low",
+            {"subagent": {"id": "grok-oauth/grok-4.7", "effort": "high", "required": True}},
+        )
+        verify_source = """\
+import json, sys, tomllib
+from pathlib import Path
+harness = sys.argv[1]
+if harness == "pi":
+    model_config = json.loads(Path("/root/.pi/agent/models.json").read_text())
+    models = model_config["providers"]["grok-oauth"]["models"]
+    assert {item["id"] for item in models} == {"grok-4.6", "grok-4.7"}
+    role = Path("/root/.pi/agent/agents/vulnharness-role.md").read_text()
+    assert "model: grok-oauth/grok-4.7:high" in role
+elif harness == "codex":
+    config = tomllib.loads(Path("/root/.codex/config.toml").read_text())
+    assert config["model_provider"] == "grok-oauth"
+    assert config["model"] == "grok-4.6" and config["model_reasoning_effort"] == "low"
+    assert config["agents"]["default_subagent_model"] == "grok-4.7"
+    assert config["agents"]["default_subagent_reasoning_effort"] == "high"
+    assert config["mcp_servers"]["probe"]["command"] == "python3"
+    catalog = json.loads(Path("/root/.codex/vulnharness-models.json").read_text())
+    assert {item["slug"] for item in catalog["models"]} == {"grok-4.6", "grok-4.7"}
+elif harness == "opencode":
+    config = json.loads(Path("/root/.config/opencode/opencode.json").read_text())
+    assert config["provider"]["grok-oauth"]["models"].keys() == {"grok-4.6", "grok-4.7"}
+    assert config["agent"]["build"] == {"model": "grok-oauth/grok-4.6", "variant": "low"}
+    assert config["agent"]["subagent"]["model"] == "grok-oauth/grok-4.7"
+    assert config["agent"]["subagent"]["variant"] == "high"
+else:
+    raise AssertionError(harness)
+policy = json.loads(Path("/var/lib/vulnharness/trajectory/adapter-policy.json").read_text())
+assert policy["harness"] == harness
+assert policy["behavior"] == "image-native-not-a-condition-factor"
+print("offline-native-config-ok " + harness)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            run_config = root / "run-config"
+            secrets_dir = run_config / "secrets"
+            secrets_dir.mkdir(parents=True)
+            (secrets_dir / "auth.json").write_text(
+                json.dumps(
+                    {
+                        "grok-oauth": {"type": "api_key", "key": "offline-dummy-not-a-credential"},
+                        "OPENAI_API_KEY": "offline-dummy-not-a-credential",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            experiment_path = root / "experiment.json"
+            experiment_path.write_text(
+                json.dumps(
+                    {
+                        "schema": SCHEMA,
+                        "image": "unittest-image",
+                        "models": models,
+                        "mcp": mcp,
+                        "providers": {
+                            "grok-oauth": {
+                                "base_url": "http://offline.invalid/v1",
+                                "wire": "responses",
+                            }
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            (run_config / "experiment.json").write_bytes(experiment_path.read_bytes())
+            verify_path = root / "verify.py"
+            verify_path.write_text(verify_source, encoding="utf-8")
+            for harness, image in V2_IMAGES.items():
+                with self.subTest(harness=harness):
+                    inspect = subprocess.run(
+                        ["docker", "image", "inspect", image], capture_output=True, text=True
+                    )
+                    if inspect.returncode != 0:
+                        self.skipTest(f"local V2 image is not available: {image}")
+                    trajectory = root / f"trajectory-{harness}"
+                    trajectory.mkdir()
+                    command = [
+                        "docker",
+                        "run",
+                        "--rm",
+                        "--network",
+                        "none",
+                        "-v",
+                        f"{run_config}:/run/vulnharness:ro",
+                        "--mount",
+                        f"type=bind,src={trajectory},dst=/var/lib/vulnharness/trajectory",
+                        "--mount",
+                        f"type=bind,src={verify_path},dst=/tmp/verify.py,readonly",
+                        "--entrypoint",
+                        "/bin/sh",
+                        image,
+                        "-c",
+                        f"python3 /opt/vulnharness/cli/adapters/compile_entry.py && python3 /tmp/verify.py {harness}",
+                    ]
+                    result = subprocess.run(command, capture_output=True, text=True, timeout=45)
+                    self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+                    self.assertIn(f"offline-native-config-ok {harness}", result.stdout)
+                    self.assertNotIn("offline-dummy-not-a-credential", result.stdout + result.stderr)
 
 
 if __name__ == "__main__":

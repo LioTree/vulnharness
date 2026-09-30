@@ -107,6 +107,7 @@ def record_run(
     image: str | None = None,
     condition: str | None = None,
     prompt: str | None = None,
+    experiment_input: dict[str, str] | None = None,
 ) -> None:
     index = home.load_index()
     index["targets"][ref.target_id] = {
@@ -142,6 +143,8 @@ def record_run(
         rec["condition"] = condition
     if prompt:
         rec["prompt"] = prompt
+    if experiment_input is not None:
+        rec["experiment_input"] = dict(experiment_input)
     bucket = index["runs"].setdefault(ref.target_id, {})
     if not isinstance(bucket, dict):
         bucket = {}
@@ -171,6 +174,8 @@ def record_run(
         meta["condition"] = condition
     if prompt:
         meta["prompt"] = prompt
+    if experiment_input is not None:
+        meta["experiment_input"] = dict(experiment_input)
     ref.engine_dir.mkdir(parents=True, exist_ok=True)
     (ref.engine_dir / "run.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 

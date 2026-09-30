@@ -1,0 +1,57 @@
+{
+  "schema": "vulnharness.experiment-file/v1",
+  "image": "vulnharness-codex:0.145.0-v2",
+  "models": {
+    "main": {
+      "id": "grok-oauth/grok-4.6",
+      "effort": "low"
+    },
+    "roles": {
+      "subagent": {
+        "id": "grok-oauth/grok-4.6",
+        "effort": "low",
+        "required": true
+      }
+    }
+  },
+  "prompt_file": "experiment-file-v1.prompt.md",
+  "skills": [],
+  "mcp": {
+    "servers": [
+      {
+        "name": "probe",
+        "command": "python3",
+        "content_path": "../../mcp/probe.py",
+        "content_sha256": "6b7ab2c9148e264ed2b206ad5ac350c30c1bac6bd7692d105a62e4fa472df620",
+        "env": [
+          {
+            "name": "VULNHARNESS_MCP_LOG",
+            "value": "/var/lib/vulnharness/trajectory/mcp-probe.jsonl"
+          }
+        ],
+        "tools": [
+          {
+            "name": "vulnharness_probe",
+            "inputSchema": {
+              "type": "object",
+              "properties": {
+                "nonce": {
+                  "type": "string",
+                  "description": "Caller-supplied nonce"
+                }
+              },
+              "required": ["nonce"],
+              "additionalProperties": false
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "providers": {
+    "grok-oauth": {
+      "base_url": "http://grok-oauth:8317/v1",
+      "wire": "responses"
+    }
+  }
+}

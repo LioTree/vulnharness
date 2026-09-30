@@ -169,8 +169,10 @@ def run_provenance(
     runtime: str,
     extra_hosts: list[str],
     fetch_used: bool,
+    provider_transport: dict[str, Any] | None = None,
+    experiment_input: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    return {
+    result = {
         "schema_version": 1,
         "recorded_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "source": source_provenance(target),
@@ -182,3 +184,8 @@ def run_provenance(
         "fetch_used": fetch_used,
         "profile": profile_summary(profile, files),
     }
+    if provider_transport is not None:
+        result["provider_transport"] = provider_transport
+    if experiment_input is not None:
+        result["experiment_input"] = experiment_input
+    return result

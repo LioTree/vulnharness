@@ -2,6 +2,11 @@
 
 Schema: `vulnharness.experiment/v2`.
 
+The editable input file is `vulnharness.experiment-file/v1`; it is compiled
+into this existing six-file contract. See
+[`experiment-file-v1.md`](experiment-file-v1.md) for field semantics, path
+resolution, strict CLI conflict rules, and the runnable probe example.
+
 Condition files, hashed in order with exact bytes (no whitespace stripping):
 
 - `schema`
