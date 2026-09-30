@@ -23,7 +23,9 @@ def main() -> int:
         assert_not_mounted(mountinfo, harness)
         experiment = json.loads(EXPERIMENT.read_text(encoding="utf-8"))
         auth = json.loads(AUTH.read_text(encoding="utf-8"))
-        compiled = compile_for(harness, experiment, auth)
+        harness_doc = json.loads(HARNESS.read_text(encoding="utf-8"))
+        include_mcp = harness_doc.get("mcp_registration") != "acp-session"
+        compiled = compile_for(harness, experiment, auth, include_mcp=include_mcp)
     except (OSError, json.JSONDecodeError, CompileError) as exc:
         print(f"v2 adapter: {exc}", flush=True)
         return 2
@@ -47,6 +49,10 @@ def main() -> int:
                 "policy": compiled.get("policy"),
                 "behavior": "image-native-not-a-condition-factor",
                 "subagent_management": "not-standardized-by-acp",
+                "mcp_registration": (
+                    "acp-session" if harness_doc.get("mcp_registration") == "acp-session" else "compiled-config"
+                ),
+                "acp_adapter": harness_doc.get("acp_adapter"),
                 **(compiled.get("policy_extra") or {}),
             },
             indent=2,

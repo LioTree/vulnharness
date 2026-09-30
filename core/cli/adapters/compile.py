@@ -174,7 +174,12 @@ def _toml_string(value: str) -> str:
     return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def compile_codex(experiment: dict[str, Any], auth: dict[str, Any]) -> dict[str, str]:
+def compile_codex(
+    experiment: dict[str, Any],
+    auth: dict[str, Any],
+    *,
+    include_mcp: bool = True,
+) -> dict[str, str]:
     different = differing_roles(experiment["models"])
     if len(different) > 1 or (different and "subagent" not in different):
         raise RoleRoutingError(
@@ -223,17 +228,18 @@ def compile_codex(experiment: dict[str, Any], auth: dict[str, Any]) -> dict[str,
                 "",
             ]
         )
-    for server in (experiment.get("mcp") or {}).get("servers") or []:
-        lines.append(f"[mcp_servers.{server['name']}]")
-        lines.append(f"command = {_toml_string(server['command'])}")
-        args = ", ".join(_toml_string(arg) for arg in server.get("args") or [])
-        lines.append(f"args = [{args}]")
-        if server.get("env"):
+    if include_mcp:
+        for server in (experiment.get("mcp") or {}).get("servers") or []:
+            lines.append(f"[mcp_servers.{server['name']}]")
+            lines.append(f"command = {_toml_string(server['command'])}")
+            args = ", ".join(_toml_string(arg) for arg in server.get("args") or [])
+            lines.append(f"args = [{args}]")
+            if server.get("env"):
+                lines.append("")
+                lines.append(f"[mcp_servers.{server['name']}.env]")
+                for item in server["env"]:
+                    lines.append(f"{item['name']} = {_toml_string(item['value'])}")
             lines.append("")
-            lines.append(f"[mcp_servers.{server['name']}.env]")
-            for item in server["env"]:
-                lines.append(f"{item['name']} = {_toml_string(item['value'])}")
-        lines.append("")
     catalog = catalog_text(experiment["models"])
     return {
         "policy": policy,
@@ -328,11 +334,19 @@ COMPILERS = {
 }
 
 
-def compile_for(harness: str, experiment: dict[str, Any], auth: dict[str, Any]) -> dict[str, Any]:
+def compile_for(
+    harness: str,
+    experiment: dict[str, Any],
+    auth: dict[str, Any],
+    *,
+    include_mcp: bool = True,
+) -> dict[str, Any]:
     compiler = COMPILERS.get(harness)
     if compiler is None:
         raise CompileError(f"no v2 adapter for harness {harness!r}")
     try:
+        if harness == "codex":
+            return compiler(experiment, auth, include_mcp=include_mcp)
         return compiler(experiment, auth)
     except CredentialError as exc:
         raise CompileError(str(exc)) from exc

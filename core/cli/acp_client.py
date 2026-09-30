@@ -9,7 +9,9 @@ from typing import Any, Callable, TextIO
 from cli.experiment import ExperimentError
 
 MODEL_OPTION_IDS = frozenset({"model"})
-EFFORT_OPTION_IDS = frozenset({"effort", "variant", "reasoning", "reasoningeffect", "thinking"})
+EFFORT_OPTION_IDS = frozenset(
+    {"effort", "variant", "reasoning", "reasoning_effort", "reasoningeffect", "thinking"}
+)
 ALLOW_KINDS = frozenset({"allow_once", "allow_always", "allow"})
 SECRET_KEY = re.compile(r"key|token|secret|password|authorization|refresh|credential", re.IGNORECASE)
 

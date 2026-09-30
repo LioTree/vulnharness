@@ -274,6 +274,45 @@ class CompileTest(unittest.TestCase):
         compiled = compile_for("codex", pinned, AUTH)
         self.assertIn("[mcp_servers.probe]", compiled["config.toml"])
         self.assertNotIn("extra-server", compiled["config.toml"])
+        acp_only = compile_for("codex", pinned, AUTH, include_mcp=False)
+        self.assertNotIn("mcp_servers", acp_only["config.toml"])
+        self.assertNotIn("probe", acp_only["config.toml"])
+        self.assertIn('model = "grok-4.6"', acp_only["config.toml"])
+
+    def test_codex_acp_glue_maps_native_readback_and_does_not_echo_a_mismatch(self) -> None:
+        from cli.acp_client import _find_option
+        from cli.adapters.codex_acp_glue import map_acp_message
+
+        compiled = {"provider": "grok-oauth", "model": "grok-4.6", "effort": "low"}
+        native = {
+            "result": {
+                "sessionId": "thread-1",
+                "configOptions": [
+                    {
+                        "id": "model",
+                        "currentValue": "grok-4.6",
+                        "options": [{"value": "grok-4.6", "name": "grok-4.6"}],
+                    },
+                    {
+                        "id": "reasoning_effort",
+                        "currentValue": "low",
+                        "options": [{"value": "low", "name": "Low"}],
+                    },
+                ],
+            }
+        }
+        mapped = map_acp_message(json.loads(json.dumps(native)), compiled)
+        model = mapped["result"]["configOptions"][0]
+        self.assertEqual(model["currentValue"], "grok-oauth/grok-4.6")
+        self.assertEqual(mapped["result"]["_meta"]["vulnharness"]["nativeModel"], "grok-4.6")
+        self.assertEqual(mapped["result"]["_meta"]["vulnharness"]["source"], "codex-acp-configOptions")
+        mismatch = json.loads(json.dumps(native))
+        mismatch["result"]["configOptions"][0]["currentValue"] = "gpt-5.6-sol"
+        left = map_acp_message(mismatch, compiled)
+        self.assertEqual(left["result"]["configOptions"][0]["currentValue"], "gpt-5.6-sol")
+        self.assertNotIn("_meta", left["result"])
+        found = _find_option(native["result"]["configOptions"], {"reasoning_effort"}, "effort")
+        self.assertEqual(found["currentValue"], "low")
 
 
 class CredentialWritebackTest(unittest.TestCase):

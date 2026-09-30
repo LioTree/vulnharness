@@ -1,0 +1,23 @@
+{
+  "id": "codex",
+  "version": "0.145.0",
+  "contract": "v2",
+  "effort": true,
+  "skills_container": "/root/.codex/skills",
+  "mcp_registration": "acp-session",
+  "acp_adapter": {
+    "name": "@agentclientprotocol/codex-acp",
+    "version": "1.1.9",
+    "commit": "992299d7d54cfa2ee376a375a4447ed198f638ba",
+    "integrity": "sha512-T78vetAQJ+XpP+0zT18ceEPTD10tqYvouDh0ht7mpCQjXuW3Vm5MzcuMRJMVBA2MwfCvGFXfOhGA7ogMSeOpFQ==",
+    "tarball_sha256": "69bf9e55664300cd0618da8a4eddcce275c2f76cf6d24b03f5d625d659cf85d9"
+  },
+  "acp": {"command": ["python3", "-m", "cli.adapters.codex_acp_glue"]},
+  "credentials": [{"name": "auth.json", "writeback": []}],
+  "files": [],
+  "traces": [
+    {"name": "codex-sessions", "path": "/root/.codex/sessions"},
+    {"name": "codex-archived-sessions", "path": "/root/.codex/archived_sessions"},
+    {"name": "codex-state", "path": "/root/.codex/state"}
+  ]
+}
