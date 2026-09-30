@@ -128,6 +128,8 @@ class PiAcp:
         self.rpc: PiRpc | None = None
         self.session_id = ""
         self.cancelled = threading.Event()
+        self._turn = threading.Lock()
+        self._prompt_queued = False
 
     def start(self, session_path: str = "", servers: list | None = None) -> None:
         requested = servers if servers is not None else []
@@ -246,10 +248,21 @@ class PiAcp:
             if any(item.get("name") == "VULNHARNESS_MCP_LOG" for item in server.get("env") or []):
                 verify_probe_log(LOG, server.get("tools") or [], offset=getattr(self, "_mcp_offset", 0))
 
+    def begin_prompt(self) -> None:
+        """Accept a new turn before its worker starts. A previous cancel must not leak."""
+        with self._turn:
+            self.cancelled.clear()
+            self._prompt_queued = False
+
     def prompt(self, text: str, emit) -> str:
         assert self.rpc
-        self.cancelled.clear()
-        self.rpc.command({"type": "prompt", "message": text})
+        with self._turn:
+            # Cancel can arrive after accept and before this command is queued.
+            # Do not abort first, and do not clear the flag here.
+            if self.cancelled.is_set():
+                return "cancelled"
+            self.rpc.command({"type": "prompt", "message": text})
+            self._prompt_queued = True
         while True:
             message = self.rpc.read()
             kind = message.get("type")
@@ -268,9 +281,14 @@ class PiAcp:
                 raise RpcError("pi requested UI input during the prompt")
 
     def cancel(self) -> None:
-        if self.rpc:
+        if not self.rpc:
+            return
+        with self._turn:
             self.cancelled.set()
-            self.rpc.command({"type": "abort"})
+            # Abort must not precede the prompt command. If the command is not
+            # queued yet, prompt() returns cancelled without starting it.
+            if self._prompt_queued:
+                self.rpc.command({"type": "abort"})
 
 
 def serve() -> int:
@@ -376,6 +394,7 @@ def serve() -> int:
                         client.send({"jsonrpc": "2.0", "id": request_id, "result": {"stopReason": reason}})
                     except (RpcError, OSError) as exc:
                         client.send({"jsonrpc": "2.0", "id": request_id, "error": {"code": -32000, "message": str(exc)}})
+                agent.begin_prompt()
                 prompt_worker = threading.Thread(target=run_prompt, daemon=True)
                 prompt_worker.start()
                 continue

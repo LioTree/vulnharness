@@ -65,6 +65,8 @@ def stage_mcp(document: dict[str, Any], dest: Path) -> dict[str, Any]:
         if "source" in item:
             if not prepared:
                 raise ExperimentError("MCP package source has not been prepared")
+            from cli.mcp_sources import verify_prepared
+            verify_prepared(Path(prepared), item.get("source"), item.get("lock"), item.get("prepared_sha256"))
             source = item["source"]
             shutil.copytree(prepared, dest / item["name"], symlinks=True, dirs_exist_ok=True)
             root = f"/run/vulnharness/mcp/{item['name']}"

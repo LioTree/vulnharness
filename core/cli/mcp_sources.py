@@ -89,8 +89,11 @@ def npm_command(directory: Path, image: str, *args: str):
 
 def tree_digest(directory: Path) -> str:
     digest = hashlib.sha256()
+    root_receipt = Path("receipt.json")
     for path in sorted(directory.rglob("*")):
-        if path.name == "receipt.json" or (path.is_dir() and not path.is_symlink()):
+        # Only this mechanism's root receipt is excluded. A source file with the
+        # same name is content and must change the pin if it is modified.
+        if path.relative_to(directory) == root_receipt or (path.is_dir() and not path.is_symlink()):
             continue
         digest.update(path.relative_to(directory).as_posix().encode() + b"\0")
         if path.is_symlink():
@@ -130,6 +133,20 @@ def reuse_saved_locks(document, previous):
                 item["prepared_sha256"] = prior["prepared_sha256"]
         servers.append(item)
     return {"servers": servers}
+
+
+def verify_prepared(directory: Path, source, lock, prepared_sha256) -> dict:
+    """Fail closed unless this directory's root receipt and tree match the pin.
+
+    Callers must not trust an earlier check: the cache can be edited after
+    prepare_sources returns and before stage_mcp copies it.
+    """
+    source = source_spec(source)
+    if lock is not None:
+        validate_lock(lock)
+    if not isinstance(prepared_sha256, str) or not re.fullmatch(r"[0-9a-f]{64}", prepared_sha256):
+        raise ExperimentError("MCP prepared tree needs a SHA-256 digest")
+    return _verify_cache(directory, source, lock, prepared_sha256)
 
 
 def _verify_cache(directory: Path, source, lock, prepared_sha256=None):

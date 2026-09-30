@@ -1,5 +1,6 @@
 # Fresh V2 Pi image. Installs the pinned CLI onto vulnharness-base.
-# Do not use this file to retag vulnharness-pi:0.85.1 or vulnharness-pi:0.85.1-v2.
+# Do not use this file to retag vulnharness-pi:0.85.1, vulnharness-pi:0.85.1-v2,
+# or the recorded vulnharness-pi:0.85.1-v2-r1 image.
 FROM vulnharness-base
 ENV VULNHARNESS_TASK_TEMPLATES=/opt/vulnharness/task-templates
 RUN mkdir -p /root/.pi/agent /opt/vulnharness

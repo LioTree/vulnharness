@@ -21,7 +21,7 @@ IMAGES = {
     "opencode": os.environ.get("VULNHARNESS_OPENCODE_TAG", "vulnharness-opencode:1.18.32"),
 }
 V2_IMAGES = {
-    "pi": os.environ.get("VULNHARNESS_PI_V2_TAG", "vulnharness-pi:0.85.1-v2-r1"),
+    "pi": os.environ.get("VULNHARNESS_PI_V2_TAG", "vulnharness-pi:0.85.1-v2-r2"),
     "codex": os.environ.get("VULNHARNESS_CODEX_V2_TAG", "vulnharness-codex:0.145.0-acp1.1.9-r2"),
     "opencode": os.environ.get("VULNHARNESS_OPENCODE_V2_TAG", "vulnharness-opencode:1.18.32-v2-r1"),
 }
