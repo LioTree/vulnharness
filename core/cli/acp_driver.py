@@ -105,7 +105,9 @@ def run(args: argparse.Namespace, *, opener=None) -> int:
             session = client.new_session("/workspace", servers)
             session_id = str(session["sessionId"])
             how = "session/new"
-        verified = client.verify_model_effort(session, main["id"], main["effort"])
+        verified = client.verify_model_effort(
+            session, main["id"], main["effort"], session_id=session_id if args.resume else ""
+        )
         tools = verify_mcp(experiment, log_path, offset=log_offset) if mcp.get("servers") else []
         if args.verify_only:
             if previous_bytes is not None and session_path.read_bytes() != previous_bytes:
@@ -129,30 +131,34 @@ def run(args: argparse.Namespace, *, opener=None) -> int:
             json.dumps({"sessionId": session_id, "how": how}, indent=2) + "\n",
             encoding="utf-8",
         )
-        _status(
-            status_path,
-            _status_body(
-                phase="resumed" if args.resume else "prompt-started",
-                verified=verified,
-                tools=tools,
-                token=args.status_token,
-                extra={
-                    "resume": how if args.resume else None,
-                    "load_session": bool((init.get("agentCapabilities") or {}).get("loadSession")),
-                    "subagent_management": "not-standardized-by-acp",
-                },
-            ),
-        )
-        if args.resume:
+        follow_up = str(getattr(args, "follow_up", "") or "")
+        if not follow_up:
+            _status(
+                status_path,
+                _status_body(
+                    phase="resumed" if args.resume else "prompt-started",
+                    verified=verified,
+                    tools=tools,
+                    token=getattr(args, "status_token", ""),
+                    extra={
+                        "resume": how if args.resume else None,
+                        "load_session": bool((init.get("agentCapabilities") or {}).get("loadSession")),
+                        "subagent_management": "not-standardized-by-acp",
+                    },
+                ),
+            )
+        if args.resume and not follow_up:
             return 0
-        prompt = Path(args.prompt).read_text(encoding="utf-8")
+        prompt = Path(follow_up).read_text(encoding="utf-8") if follow_up else Path(args.prompt).read_text(encoding="utf-8")
+        if follow_up and not prompt.strip():
+            raise AcpError("follow-up text is empty")
         result = client.prompt(session_id, prompt)
         _status(
             status_path,
             {
                 "schema": "vulnharness.acp-status/v2",
                 "verified": True,
-                "phase": "prompt-finished",
+                "phase": "follow-up-finished" if follow_up else "prompt-finished",
                 "stopReason": result.get("stopReason"),
                 "model": verified["model"],
                 "effort": verified["effort"],
@@ -190,6 +196,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--prompt", required=True)
     parser.add_argument("--mcp-log", required=True)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--follow-up", default="", help="human follow-up file; never the first prompt")
     parser.add_argument("--verify-only", action="store_true")
     parser.add_argument("--status-token", default="")
     parser.add_argument("--status-file", default="")

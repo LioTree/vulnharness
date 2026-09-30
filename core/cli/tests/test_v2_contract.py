@@ -132,13 +132,21 @@ class CompileTest(unittest.TestCase):
         self.assertEqual(parsed["agent"]["subagent"]["model"], "grok-oauth/grok-4.6")
         self.assertEqual(pi["policy"], "single-model-catalog")
 
-    def test_required_different_role_is_rejected(self) -> None:
+    def test_required_different_role_is_native_or_unsupported(self) -> None:
         spec = experiment(
-            roles={"subagent": {"id": "grok-oauth/grok-4.7", "effort": "xhigh", "required": True}}
+            roles={"subagent": {"id": "grok-oauth/grok-4.7", "effort": "high", "required": True}}
         )
-        for harness in ("pi", "codex", "opencode"):
-            with self.assertRaises(RoleRoutingError):
-                compile_for(harness, spec, AUTH)
+        with self.assertRaises(RoleRoutingError) as caught:
+            compile_for("codex", spec, AUTH)
+        self.assertIn("unsupported", str(caught.exception))
+        pi = compile_for("pi", spec, AUTH)
+        self.assertEqual(pi["policy"], "pi-subagent-extension")
+        self.assertIn("model: grok-oauth/grok-4.7:high", pi["vulnharness-role.md"])
+        self.assertIn("grok-4.7", pi["models.json"])
+        opencode = json.loads(compile_for("opencode", spec, AUTH)["opencode.json"])
+        self.assertEqual(opencode["agent"]["subagent"]["model"], "grok-oauth/grok-4.7")
+        self.assertEqual(opencode["agent"]["subagent"]["variant"], "high")
+        self.assertIn("grok-4.7", opencode["provider"]["grok-oauth"]["models"])
 
     def test_missing_credential_does_not_fall_back(self) -> None:
         with self.assertRaises(CompileError):
@@ -587,7 +595,7 @@ class VerifyOnlyAndProbeTests(unittest.TestCase):
             def new_session(self, cwd, servers):
                 return {"sessionId": "temp", "configOptions": []}
 
-            def verify_model_effort(self, session, model, effort):
+            def verify_model_effort(self, session, model, effort, session_id=""):
                 return {"model": model, "effort": effort}
 
             def prompt(self, session_id, text):
@@ -631,7 +639,7 @@ class VerifyOnlyAndProbeTests(unittest.TestCase):
             def new_session(self, cwd, servers):
                 return {"sessionId": "new", "configOptions": []}
 
-            def verify_model_effort(self, session, model, effort):
+            def verify_model_effort(self, session, model, effort, session_id=""):
                 return {"model": model, "effort": effort}
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -764,6 +772,62 @@ class VerifyOnlyAndProbeTests(unittest.TestCase):
                     ]
                 }
             )
+
+    def test_resume_follow_up_sends_only_the_new_human_text(self) -> None:
+        from argparse import Namespace
+
+        from cli.acp_driver import run
+
+        sent = []
+
+        class Fake:
+            pending_permission = None
+
+            def initialize(self):
+                return {"agentCapabilities": {"loadSession": True, "sessionCapabilities": {"resume": {}}}}
+
+            def can_load(self):
+                return True
+
+            def load_session(self, session_id, cwd, servers):
+                return {"sessionId": session_id, "configOptions": []}
+
+            def verify_model_effort(self, session, model, effort, session_id=""):
+                return {"model": model, "effort": effort}
+
+            def prompt(self, session_id, text):
+                sent.append(text)
+                return {"stopReason": "end_turn"}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "acp-session.json").write_text('{"sessionId": "real", "how": "session/new"}\n', encoding="utf-8")
+            (root / "first.md").write_text("FIRST\n", encoding="utf-8")
+            follow = root / "second.md"
+            follow.write_text("SECOND\n", encoding="utf-8")
+            experiment_path = root / "experiment.json"
+            experiment_path.write_text(
+                json.dumps({"models": {"main": {"id": "grok-oauth/grok-4.6", "effort": "low"}}, "mcp": {"servers": []}}),
+                encoding="utf-8",
+            )
+            args = Namespace(
+                run_dir=str(root),
+                experiment=str(experiment_path),
+                mcp_log=str(root / "missing.jsonl"),
+                prompt=str(root / "first.md"),
+                container="unused",
+                command_json="[]",
+                resume=True,
+                verify_only=False,
+                status_token="tok",
+                status_file="",
+                follow_up=str(follow),
+            )
+            self.assertEqual(run(args, opener=Fake), 0)
+            self.assertEqual(sent, ["SECOND\n"])
+            status = json.loads((root / "acp-status.json").read_text(encoding="utf-8"))
+            self.assertEqual(status["phase"], "follow-up-finished")
+            self.assertEqual(json.loads((root / "acp-session.json").read_text())["sessionId"], "real")
 
     def test_cli_verify_only_no_start_does_not_launch_or_prompt(self) -> None:
         from unittest.mock import patch

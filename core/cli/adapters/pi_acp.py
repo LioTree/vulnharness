@@ -12,13 +12,18 @@ from typing import Any
 
 from cli.adapters.jsonrpc import NdjsonRpc, RpcError
 from cli.experiment import split_model
-from cli.mcp_verify import McpVerificationError, verify_probe_log
+from cli.mcp_verify import McpVerificationError, probe_log_offset, verify_probe_log
 
 EXPERIMENT = Path("/run/vulnharness/experiment.json")
 SPEC = Path("/run/vulnharness/mcp-servers.json")
 REPORT = Path("/var/lib/vulnharness/trajectory/pi-mcp-tools.json")
 LOG = Path("/var/lib/vulnharness/trajectory/mcp-probe.jsonl")
 EXTENSION = Path("/opt/vulnharness/pi-mcp-extension.mjs")
+SUBAGENT_EXTENSION = Path(
+    "/usr/local/lib/node_modules/@earendil-works/pi-coding-agent/examples/extensions/subagent/index.ts"
+)
+ROLE_AGENT = Path("/root/.pi/agent/agents/vulnharness-role.md")
+SESSION_DIR = Path("/var/lib/vulnharness/trajectory/pi-sessions")
 
 
 class PiRpc:
@@ -84,12 +89,13 @@ class PiAcp:
         self.mcp = self.experiment.get("mcp") or {"servers": []}
         self.proc: subprocess.Popen[str] | None = None
         self.rpc: PiRpc | None = None
-        self.session_id = "pi-session"
+        self.session_id = ""
 
-    def start(self) -> None:
+    def start(self, session_path: str = "") -> None:
         SPEC.write_text(json.dumps(self.mcp) + "\n", encoding="utf-8")
         if REPORT.exists():
             REPORT.unlink()
+        self._mcp_offset = probe_log_offset(LOG)
         command = [
             "pi",
             "--mode", "rpc",
@@ -98,9 +104,15 @@ class PiAcp:
             "--model", self.main["id"],
             "--thinking", self.effort,
             "--models", self.main["id"],
-            "--session-dir", "/var/lib/vulnharness/trajectory/pi-sessions",
+            "--session-dir", str(SESSION_DIR),
             "--extension", str(EXTENSION),
         ]
+        if ROLE_AGENT.is_file():
+            if not SUBAGENT_EXTENSION.is_file():
+                raise RpcError("pi child role is configured but the pinned subagent extension is missing")
+            command.extend(["--extension", str(SUBAGENT_EXTENSION)])
+        if session_path:
+            command.extend(["--session", session_path])
         self.proc = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
@@ -110,6 +122,23 @@ class PiAcp:
         )
         self.rpc = PiRpc(self.proc)
         self._verify_model()
+        state = self.rpc.command({"type": "get_state"})
+        data = state.get("data") or {}
+        session_file = str(data.get("sessionFile") or "")
+        if not session_file.startswith(str(SESSION_DIR) + "/"):
+            raise RpcError(f"pi session file is not in the run trajectory: {session_file}")
+        if session_path and Path(session_file) != Path(session_path):
+            raise RpcError(f"pi loaded {session_file}, not the saved session {session_path}")
+        if session_path:
+            messages = self.rpc.command({"type": "get_messages"})
+            prior = [
+                item
+                for item in ((messages.get("data") or {}).get("messages") or [])
+                if isinstance(item, dict) and item.get("role") == "user"
+            ]
+            if not prior:
+                raise RpcError("pi resumed session has no prior user message; refusing to replay the first prompt")
+        self.session_id = session_file
         self._verify_mcp()
 
     def close(self) -> None:
@@ -157,7 +186,7 @@ class PiAcp:
             if not wanted.issubset(names):
                 raise RpcError(f"pi MCP extension did not list {sorted(wanted)} for {server['name']}")
             if any(item.get("name") == "VULNHARNESS_MCP_LOG" for item in server.get("env") or []):
-                verify_probe_log(LOG, server.get("tools") or [])
+                verify_probe_log(LOG, server.get("tools") or [], offset=getattr(self, "_mcp_offset", 0))
 
     def prompt(self, text: str, emit) -> str:
         assert self.rpc
@@ -199,7 +228,7 @@ def serve() -> int:
                         "result": {
                             "protocolVersion": 1,
                             "agentCapabilities": {
-                                "loadSession": False,
+                                "loadSession": True,
                                 "promptCapabilities": {},
                                 "mcpCapabilities": {},
                                 "sessionCapabilities": {},
@@ -223,7 +252,21 @@ def serve() -> int:
                 )
                 continue
             if method in {"session/load", "session/resume"}:
-                raise RpcError("pi adapter does not support ACP resume; refusing to open a new session")
+                session_path = str(params.get("sessionId") or "")
+                if not session_path or not Path(session_path).is_file():
+                    raise RpcError("pi session file is missing; refusing to open a new session")
+                agent.start(session_path)
+                client.send(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": request_id,
+                        "result": {
+                            "sessionId": agent.session_id,
+                            "configOptions": config_options(agent.main["id"], agent.effort),
+                        },
+                    }
+                )
+                continue
             if method == "session/set_config_option":
                 value = str(params.get("value") or "")
                 expected = agent.main["id"] if params.get("configId") == "model" else agent.effort

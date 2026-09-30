@@ -78,9 +78,18 @@ class AcpClient:
             {"sessionId": session_id, "cwd": cwd, "mcpServers": mcp_servers},
         )
 
-    def verify_model_effort(self, session: dict[str, Any], model_id: str, effort: str) -> dict[str, Any]:
-        session_id = str(session.get("sessionId") or "")
-        if not session_id:
+    def verify_model_effort(
+        self,
+        session: dict[str, Any],
+        model_id: str,
+        effort: str,
+        *,
+        session_id: str = "",
+    ) -> dict[str, Any]:
+        echoed = str(session.get("sessionId") or "")
+        if echoed and session_id and echoed != session_id:
+            raise AcpError(f"resumed session {echoed} does not match saved session {session_id}")
+        if not echoed and not session_id:
             raise AcpError("session response has no sessionId")
         options = list(session.get("configOptions") or [])
         model_option = _find_option(options, MODEL_OPTION_IDS, "model")

@@ -53,7 +53,11 @@ class CodexAcp:
     def initialize_codex(self) -> None:
         self.rpc.request(
             "initialize",
-            {"clientInfo": {"name": "vulnharness", "version": "2"}, "protocolVersion": 1},
+            {
+                "clientInfo": {"name": "vulnharness", "version": "2"},
+                "protocolVersion": 1,
+                "capabilities": {"experimentalApi": True},
+            },
             on_notice=self.notices.append,
         )
 
@@ -75,10 +79,18 @@ class CodexAcp:
         return result
 
     def resume_thread(self, thread_id: str) -> dict[str, Any]:
+        sessions = Path("/root/.codex/sessions").resolve()
+        matches = [path for path in sessions.rglob(f"*{thread_id}.jsonl") if path.is_file()]
+        if len(matches) != 1:
+            raise RpcError(
+                f"codex rollout for {thread_id} not found in the persisted sessions directory; "
+                "refusing to open a new thread"
+            )
         result = self.rpc.request(
             "thread/resume",
             {
                 "threadId": thread_id,
+                "path": str(matches[0]),
                 "cwd": "/workspace",
                 "model": self.model,
                 "modelProvider": self.provider,
@@ -255,6 +267,7 @@ def serve() -> int:
                         "jsonrpc": "2.0",
                         "id": request_id,
                         "result": {
+                            "sessionId": session_id,
                             "configOptions": config_options(agent.main["id"], agent.effort),
                         },
                     }

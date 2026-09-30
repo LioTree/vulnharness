@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 import shutil
 import subprocess
 import sys
@@ -622,6 +623,101 @@ def cmd_up_v2(
     return 0
 
 
+def record_human_followup(run_dir: Path, text: str) -> None:
+    """Record a later human message. prompt.md stays the first prompt."""
+    path = run_dir / "human-followups.jsonl"
+    line = json.dumps({"text": text}, ensure_ascii=False)
+    existing = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+    if existing and existing[-1] == line:
+        return
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(line + "\n")
+
+
+def cmd_follow_up(args: argparse.Namespace) -> int:
+    import secrets
+
+    home = home_from_args(args)
+    ref = resolve_existing_ref(home, args)
+    session_path = ref.run_dir / "acp-session.json"
+    if not session_path.is_file():
+        raise SystemExit("error: this run has no ACP session to continue")
+    text_path = Path(args.text_file).expanduser().resolve()
+    text = text_path.read_text(encoding="utf-8")
+    if not text.strip():
+        raise SystemExit("error: follow-up is empty")
+    first = ref.run_dir.parent.parent / "prompt.md"
+    if first.is_file() and text == first.read_text(encoding="utf-8"):
+        raise SystemExit("error: follow-up must not replay the first prompt")
+    record_human_followup(ref.run_dir, text)
+    provenance = json.loads((ref.run_dir / "provenance.json").read_text(encoding="utf-8"))
+    recorded = provenance.get("image")
+    image = recorded.get("tag") if isinstance(recorded, dict) else str(recorded or "")
+    if not image:
+        raise SystemExit("error: run provenance has no image")
+    manifest = read_manifest(image)
+    if manifest.contract != "v2" or manifest.acp is None:
+        raise SystemExit("error: follow-up requires a v2 ACP harness")
+    if not run_container_names(ref):
+        ready_marker = ref.run_dir / "trajectory" / ".vulnharness-v2-ready"
+        if ready_marker.exists():
+            ready_marker.unlink()
+        compose_run(ref, "up", "-d")
+    ready_ok = False
+    for _ in range(90):
+        ready = subprocess.run(
+            ["docker", "exec", ref.project, "test", "-f", "/var/lib/vulnharness/trajectory/.vulnharness-v2-ready"],
+            capture_output=True,
+            text=True,
+        )
+        if ready.returncode == 0:
+            ready_ok = True
+            break
+        time.sleep(1)
+    if not ready_ok:
+        raise SystemExit(f"error: {ref.project} did not become v2-ready")
+    token = secrets.token_hex(16)
+    log_handle = (ref.run_dir / "acp-driver.log").open("a", encoding="utf-8")
+    subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "cli.acp_driver",
+            "--container",
+            ref.project,
+            "--experiment",
+            str(ref.engine_dir / "experiment.json"),
+            "--run-dir",
+            str(ref.run_dir),
+            "--prompt",
+            str(ref.engine_dir / "prompt.md"),
+            "--mcp-log",
+            str(ref.run_dir / "trajectory" / "mcp-probe.jsonl"),
+            "--command-json",
+            json.dumps(list(manifest.acp.command)),
+            "--status-token",
+            token,
+            "--resume",
+            "--follow-up",
+            str(text_path),
+        ],
+        cwd=Path(__file__).resolve().parent.parent,
+        stdout=log_handle,
+        stderr=log_handle,
+        start_new_session=True,
+    )
+    status = _wait_acp(
+        ref.run_dir / "acp-status.json",
+        token=token,
+        accept={"follow-up-finished", "error"},
+        timeout=7200,
+    )
+    if status.get("phase") != "follow-up-finished":
+        raise SystemExit(f"error: follow-up failed: {status.get('error')}")
+    print(f"[ok] follow-up finished {ref.run_dir}", file=sys.stderr)
+    return 0
+
+
 def cmd_up(args: argparse.Namespace) -> int:
     home = home_from_args(args)
     if home.ensure_for_up():
@@ -909,6 +1005,12 @@ def build_parser() -> argparse.ArgumentParser:
         description="Start a resident hunt from any source dir. Config and runs live in ~/.vulnharness.",
     )
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    follow = sub.add_parser("follow-up", help="send one human follow-up on the current v2 run")
+    add_common_opts(follow)
+    follow.add_argument("--run-id", dest="run_id", default=None)
+    follow.add_argument("--text-file", required=True, help="human follow-up text; not written to prompt.md")
+    follow.set_defaults(func=cmd_follow_up)
 
     up = sub.add_parser("up", help="start or resume a resident run")
     add_common_opts(up)

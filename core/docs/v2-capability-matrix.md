@@ -18,7 +18,7 @@ Not condition factors:
 - harness-native system prompts and tool implementations (image factor; not independently alignable)
 - credentials
 
-A required role whose model or effort differs from main is rejected. That is an unfinished capability, not support for different subagent models. ACP does not manage subagents, and this subset has no verified per-role slot. Same-model required roles are enforced only by compiling a single-model native catalog and checking the effective main model. A later trace that shows another model invalidates the run.
+A required role whose model or effort differs from main is not an ACP subagent API. Codex 0.144.1 spawn still selects the child model at call time, so a different role is rejected as unsupported instead of falling back to main. Pi writes a user-level agent file with `model: provider/id:effort` and loads the image's real subagent extension. OpenCode writes `agent.subagent.model` and `variant`. An isolated smoke with main `grok-oauth/grok-4.6` effort `low` and role `grok-oauth/grok-4.7` effort `high` confirmed the child model in the Pi tool result and the OpenCode subagent message. That does not mean the model will call the child on every task.
 
 ## Adapters
 
@@ -26,7 +26,7 @@ A required role whose model or effort differs from main is rejected. That is an 
 | --- | --- | --- | --- | --- |
 | OpenCode 1.18.32 | native `opencode acp` | `loadSession` and `session/resume` if advertised | `session/new` `mcpServers`; connection is accepted only if the probe log shows `initialize` and `tools/list` | advertised config option must read back the requested value |
 | Codex 0.144.1 | image adapter over pinned `codex app-server` | `thread/resume` only | config.toml plus `mcpServerStatus/list` and the probe log; a listed-but-unconnected server is a failure | `thread/start` result `model`, `modelProvider`, and `reasoningEffort` |
-| Pi 0.85.1 | image adapter over pinned `pi --mode rpc` plus an extension that speaks MCP | not implemented. The pinned CLI has `--session` and `--continue`, but the ACP adapter does not advertise `loadSession` and fails closed on `session/load` or `session/resume` instead of opening a new session. V2 continued is therefore not implemented and must not be claimed. | extension `tools/list` plus the probe log | `set_model` response and `get_available_thinking_levels` |
+| Pi 0.85.1 | image adapter over pinned `pi --mode rpc` plus an extension that speaks MCP | `vulnharness follow-up` loads the saved session file with `pi --session` and checks `get_messages` for a prior user message before sending only the new human text. A missing session file fails closed. | extension `tools/list` plus the probe log | `set_model` response and `get_available_thinking_levels` |
 
 These Pi and Codex adapters are not native ACP binaries. Live validation counts only when the pinned CLI runs and the MCP server's own log shows the connection. A stub that returns a tool list without that log is a failure.
 
@@ -34,8 +34,8 @@ These Pi and Codex adapters are not native ACP binaries. Live validation counts 
 
 - HTTP and SSE MCP
 - MCP `secretRef` and packaged dependencies such as `npx @latest`. A server env other than `VULNHARNESS_MCP_LOG`, a missing `content_sha256`, or an unpinned package command is rejected. This is not a secret-reference or dependency-lock design.
-- a required role model or effort different from main (rejected, not implemented)
-- Pi ACP `session/load` / `session/resume`, so V2 continued is not implemented
+- Codex required role whose model or effort differs from main (spawn model is caller-selected; rejected, not implemented)
+- more than one required child role. Pi and OpenCode pin a single native child slot.
 - harness task-template expansion (`{{...}}`)
 - mounting a host profile directory or host `models.json`, `config.toml`, or `opencode.json` into a v2 run
 - writing back API keys; only `access`, `refresh`, and `expires` may be written back, and only when the harness declares them

@@ -34,19 +34,28 @@ class CompileError(ExperimentError):
     """Native config would not match the experiment."""
 
 
-def assert_single_model_roles(models: dict[str, Any], harness: str) -> str:
+def differing_roles(models: dict[str, Any]) -> dict[str, Any]:
     main = models["main"]
+    found = {}
     for name, role in (models.get("roles") or {}).items():
         if not role.get("required"):
             raise RoleRoutingError(
-                f"{harness} cannot ignore role {name}; an undeclared optional role would be a silent fallback"
+                f"cannot ignore role {name}; an undeclared optional role would be a silent fallback"
             )
         if role["id"] != main["id"] or role["effort"] != main["effort"]:
-            raise RoleRoutingError(
-                f"{harness} cannot pin role {name} to {role['id']} effort {role['effort']}; "
-                "ACP does not manage subagents and this adapter has no verified per-role slot. "
-                "Refuse the run instead of using the main model as a fallback."
-            )
+            found[name] = role
+    return found
+
+
+def assert_single_model_roles(models: dict[str, Any], harness: str) -> str:
+    different = differing_roles(models)
+    if different:
+        name, role = next(iter(different.items()))
+        raise RoleRoutingError(
+            f"{harness} does not have a verified native slot for role {name} "
+            f"({role['id']} effort {role['effort']}). "
+            "This is unsupported, not an ACP subagent API. Refusing to fall back to the main model."
+        )
     return "single-model-catalog"
 
 
@@ -67,6 +76,27 @@ def assert_not_mounted(mountinfo: str, harness: str) -> None:
         raise CompileError(
             "refusing to compile over host-mounted behavior config: " + ", ".join(mounted)
         )
+
+
+def _pi_catalog(main: dict[str, Any], roles: dict[str, Any]) -> list[dict[str, Any]]:
+    catalog = []
+    seen = set()
+    for item_id, item_effort in _model_efforts(main, roles):
+        _, model = split_model(item_id)
+        if model in seen:
+            continue
+        seen.add(model)
+        catalog.append(_catalog_model(item_id, item_effort))
+    return catalog
+
+
+def _model_efforts(main: dict[str, Any], roles: dict[str, Any]) -> list[tuple[str, str]]:
+    rows = [(main["id"], main["effort"])]
+    for role in roles.values():
+        pair = (role["id"], role["effort"])
+        if pair not in rows:
+            rows.append(pair)
+    return rows
 
 
 def _catalog_model(model_id: str, effort: str) -> dict[str, Any]:
@@ -90,7 +120,10 @@ def _catalog_model(model_id: str, effort: str) -> dict[str, Any]:
 
 
 def compile_pi(experiment: dict[str, Any], auth: dict[str, Any]) -> dict[str, str]:
-    policy = assert_single_model_roles(experiment["models"], "pi")
+    different = differing_roles(experiment["models"])
+    if len(different) > 1:
+        raise RoleRoutingError("pi can pin only one required child role")
+    policy = "pi-subagent-extension" if different else "single-model-catalog"
     main = experiment["models"]["main"]
     provider, model = split_model(main["id"])
     endpoint = _endpoint(experiment, provider)
@@ -104,12 +137,12 @@ def compile_pi(experiment: dict[str, Any], auth: dict[str, Any]) -> dict[str, st
                 "api": "openai-responses",
                 "apiKey": key,
                 "authHeader": True,
-                "models": [_catalog_model(main["id"], main["effort"])],
+                "models": _pi_catalog(main, different),
             }
         }
     }
     native_auth = {provider: {"type": "api_key", "key": key}}
-    return {
+    files = {
         "policy": policy,
         "models.json": json.dumps(models, indent=2) + "\n",
         "auth.json": json.dumps(native_auth, indent=2) + "\n",
@@ -118,6 +151,24 @@ def compile_pi(experiment: dict[str, Any], auth: dict[str, Any]) -> dict[str, st
             "auth.json": "/root/.pi/agent/auth.json",
         },
     }
+    if different:
+        name, role = next(iter(different.items()))
+        role_provider, _role_model = split_model(role["id"])
+        if role_provider != provider:
+            raise RoleRoutingError(
+                f"pi child role {name} uses provider {role_provider}, not the main provider {provider}"
+            )
+        files["vulnharness-role.md"] = (
+            "---\n"
+            f"name: {name}\n"
+            "description: Required vulnharness child role. Delegate only to this agent when asked.\n"
+            f"model: {role['id']}:{role['effort']}\n"
+            "tools: read,bash,edit,write\n"
+            "---\n"
+            "You are the required child role. Do not change models.\n"
+        )
+        files["paths"]["vulnharness-role.md"] = "/root/.pi/agent/agents/vulnharness-role.md"
+    return files
 
 
 def _toml_string(value: str) -> str:
@@ -169,11 +220,35 @@ def compile_codex(experiment: dict[str, Any], auth: dict[str, Any]) -> dict[str,
 
 
 def compile_opencode(experiment: dict[str, Any], auth: dict[str, Any]) -> dict[str, str]:
-    policy = assert_single_model_roles(experiment["models"], "opencode")
+    different = differing_roles(experiment["models"])
+    if len(different) > 1:
+        raise RoleRoutingError("opencode can pin only one required child role")
+    policy = "opencode-agent-config" if different else "single-model-catalog"
     main = experiment["models"]["main"]
     provider, model = split_model(main["id"])
     endpoint = _endpoint(experiment, provider)
     key = provider_secret(auth, f"{provider}.key")
+    child = next(iter(different.values()), None)
+    if child and split_model(child["id"])[0] != provider:
+        raise RoleRoutingError(
+            f"opencode child role uses a different provider than {provider}; refusing to borrow the main endpoint"
+        )
+    models: dict[str, Any] = {}
+    for item_id, item_effort in _model_efforts(main, different):
+        item_provider, item_model = split_model(item_id)
+        if item_provider != provider:
+            continue
+        slot = models.setdefault(
+            item_model,
+            {
+                "name": GROK_CATALOG.get(item_model, {}).get("name", item_model),
+                "variants": {},
+            },
+        )
+        slot["variants"][item_effort] = {"reasoningEffort": item_effort}
+    subagent = {"model": child["id"] if child else main["id"], "mode": "subagent"}
+    if child:
+        subagent["variant"] = child["effort"]
     config = {
         "$schema": "https://opencode.ai/config.json",
         "model": main["id"],
@@ -182,17 +257,12 @@ def compile_opencode(experiment: dict[str, Any], auth: dict[str, Any]) -> dict[s
                 "npm": "@ai-sdk/openai-compatible",
                 "name": provider,
                 "options": {"baseURL": endpoint["base_url"]},
-                "models": {
-                    model: {
-                        "name": GROK_CATALOG.get(model, {}).get("name", model),
-                        "variants": {main["effort"]: {"reasoningEffort": main["effort"]}},
-                    }
-                },
+                "models": models,
             }
         },
         "agent": {
-            "build": {"model": main["id"]},
-            "subagent": {"model": main["id"], "mode": "subagent"},
+            "build": {"model": main["id"], "variant": main["effort"]},
+            "subagent": subagent,
         },
         "skills": {"paths": ["/root/.agents/skills"]},
     }
