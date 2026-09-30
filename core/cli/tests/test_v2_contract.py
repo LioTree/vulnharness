@@ -126,9 +126,11 @@ class CompileTest(unittest.TestCase):
                 {
                     "models": [
                         {
-                            "slug": "gpt-5.5",
-                            "display_name": "gpt-5.5",
+                            "slug": "gpt-5.6-sol",
+                            "display_name": "gpt-5.6-sol",
                             "description": "upstream",
+                            "multi_agent_version": "v2",
+                            "tool_mode": "code_mode_only",
                             "base_instructions": instructions,
                             "shell_type": "shell_command",
                             "priority": 7,
@@ -184,7 +186,9 @@ class CompileTest(unittest.TestCase):
         self.assertIn('default_subagent_reasoning_effort = "high"', codex["config.toml"])
         catalog = json.loads(codex["vulnharness-models.json"])
         self.assertEqual([item["slug"] for item in catalog["models"]], ["grok-4.6", "grok-4.7"])
-        self.assertNotIn("gpt-5.5", [item["slug"] for item in catalog["models"]])
+        self.assertNotIn("gpt-5.6-sol", [item["slug"] for item in catalog["models"]])
+        self.assertEqual(catalog["models"][0]["multi_agent_version"], "v2")
+        self.assertEqual(catalog["models"][1]["tool_mode"], "code_mode_only")
         self.assertEqual(
             catalog["models"][0]["base_instructions"],
             catalog["models"][1]["base_instructions"],
@@ -206,10 +210,33 @@ class CompileTest(unittest.TestCase):
                 {
                     "models": [
                         {
-                            "slug": "gpt-5.5",
+                            "slug": "gpt-5.6-sol",
+                            "multi_agent_version": "v2",
+                            "tool_mode": "code_mode_only",
                             "base_instructions": "short",
                             "shell_type": "shell_command",
                             "priority": 1,
+                            "supported_reasoning_levels": [{"effort": "low"}],
+                        }
+                    ]
+                },
+                [("grok-4.6", "low")],
+            )
+
+    def test_codex_catalog_refuses_a_template_without_spawn_metadata(self) -> None:
+        from cli.adapters.codex_catalog import render_catalog
+
+        with self.assertRaises(CompileError):
+            render_catalog(
+                {
+                    "models": [
+                        {
+                            "slug": "gpt-5.6-sol",
+                            "base_instructions": "instruction " * 120,
+                            "shell_type": "shell_command",
+                            "priority": 1,
+                            "multi_agent_version": None,
+                            "tool_mode": None,
                             "supported_reasoning_levels": [{"effort": "low"}],
                         }
                     ]

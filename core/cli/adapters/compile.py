@@ -188,7 +188,7 @@ def compile_codex(experiment: dict[str, Any], auth: dict[str, Any]) -> dict[str,
     if endpoint["wire"] != "responses":
         raise CompileError(f"codex adapter cannot represent wire {endpoint['wire']!r}")
     key = provider_secret(auth, "OPENAI_API_KEY", f"{provider}.key")
-    from cli.adapters.codex_catalog import CATALOG_PATH, catalog_text
+    from cli.adapters.codex_catalog import CATALOG_PATH, TEMPLATE_SLUG, catalog_text
 
     lines = [
         f"model_catalog_json = {_toml_string(CATALOG_PATH)}",
@@ -244,7 +244,7 @@ def compile_codex(experiment: dict[str, Any], auth: dict[str, Any]) -> dict[str,
             "config.toml": "/root/.codex/config.toml",
             "vulnharness-models.json": CATALOG_PATH,
         },
-        "policy_extra": {"catalog_template": "gpt-5.5", "catalog": CATALOG_PATH},
+        "policy_extra": {"catalog_template": TEMPLATE_SLUG, "catalog": CATALOG_PATH},
     }
 
 

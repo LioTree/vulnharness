@@ -16,7 +16,7 @@ from typing import Any
 from cli.adapters.compile import CompileError
 from cli.experiment import split_model
 
-TEMPLATE_SLUG = "gpt-5.5"
+TEMPLATE_SLUG = "gpt-5.6-sol"
 PINNED_SHA256 = "497d7653bb22358baa29ebd4a70be55ce990b73a64896848a59179485b37db9d"
 PINNED_PATH = Path("/opt/vulnharness/codex-upstream-models.json")
 CATALOG_PATH = "/root/.codex/vulnharness-models.json"
@@ -75,6 +75,11 @@ def render_catalog(template: dict[str, Any], declared: list[tuple[str, str]]) ->
     missing = [field for field in REQUIRED_FIELDS if not source.get(field)]
     if missing:
         raise CompileError(f"codex template {TEMPLATE_SLUG} is missing {', '.join(missing)}")
+    if source.get("multi_agent_version") != "v2" or source.get("tool_mode") != "code_mode_only":
+        raise CompileError(
+            f"codex template {TEMPLATE_SLUG} does not advertise multi_agent_version=v2 "
+            "and tool_mode=code_mode_only; refusing a catalog that hides spawn_agent"
+        )
     instructions = source["base_instructions"]
     if not isinstance(instructions, str) or len(instructions) < MIN_INSTRUCTIONS:
         raise CompileError(
@@ -98,6 +103,8 @@ def render_catalog(template: dict[str, Any], declared: list[tuple[str, str]]) ->
         item["description"] = f"Experiment model {slug}; instructions copied from {TEMPLATE_SLUG}"
         if item.get("base_instructions") != instructions:
             raise CompileError("catalog clone changed base_instructions")
+        if item.get("multi_agent_version") != "v2" or item.get("tool_mode") != "code_mode_only":
+            raise CompileError("catalog clone dropped the spawn_agent metadata")
         clones.append(item)
     slugs = [item["slug"] for item in clones]
     if len(slugs) != len(set(slugs)):
