@@ -14,7 +14,7 @@
       }
     }
   },
-  "prompt_file": "experiment-file-v1.prompt.md",
+  "prompt_file": "prompt.md",
   "skills": [],
   "mcp": {
     "servers": [

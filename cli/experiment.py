@@ -1,4 +1,4 @@
-"""Versioned experiment identity. v1 four-file conditions stay in condition.py."""
+"""Experiment identity. Historical four-file readers stay in condition.py."""
 
 from __future__ import annotations
 
@@ -85,7 +85,7 @@ def _mcp_server(raw: Any) -> dict[str, Any]:
     transport = str(raw.get("transport") or "stdio")
     if transport != "stdio":
         raise ExperimentError(
-            f"MCP server {name} transport {transport!r} is not supported; v2 accepts stdio only"
+            f"MCP server {name} transport {transport!r} is not supported; only stdio is accepted"
         )
     command = str(raw.get("command") or ("node" if raw.get("source", {}).get("type") == "npm" else ""))
     if not command or any(ord(char) < 32 for char in command):
@@ -153,7 +153,7 @@ def _mcp_server(raw: Any) -> dict[str, Any]:
         return pinned
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ExperimentError(
-            f"MCP server {name} needs content_sha256; unpinned commands are not a reproducible v2 input"
+            f"MCP server {name} needs content_sha256; unpinned commands are not reproducible"
         )
     if command in MUTABLE_COMMANDS or any("@latest" in arg or arg in MUTABLE_COMMANDS for arg in args):
         raise ExperimentError(
@@ -194,7 +194,7 @@ def condition_bodies_v2(
     skills_body = skills if skills.endswith("\n") or skills == "" else skills + "\n"
     if "{{" in prompt_body and "}}" in prompt_body:
         raise ExperimentError(
-            "v2 does not expand harness task templates; put the literal prompt in prompt.md"
+            "harness task templates are not expanded; put the literal prompt in prompt.md"
         )
     return {
         "schema": SCHEMA + "\n",
@@ -209,7 +209,7 @@ def condition_bodies_v2(
 def condition_id_v2(files: dict[str, str]) -> str:
     missing = [name for name in V2_FILES if name not in files]
     if missing:
-        raise ExperimentError(f"v2 condition is missing {', '.join(missing)}")
+        raise ExperimentError(f"condition is missing {', '.join(missing)}")
     digest = hashlib.sha256()
     for name in V2_FILES:
         digest.update(name.encode("utf-8"))

@@ -1,7 +1,7 @@
-# Unified V2 experiment input
+# Experiment input
 
 `vulnharness up --experiment-file FILE` is the user-editable entry point for the
-V2 inputs that already have defined, cross-image semantics. It accepts strict
+experiment inputs with defined, cross-image semantics. It accepts strict
 UTF-8 JSON with schema `vulnharness.experiment-file/v1`. JSON is intentional:
 it matches the machine records and condition files, has no YAML aliases or
 implicit scalar conversions, and makes an exact source-file digest
@@ -16,7 +16,7 @@ hash.
 
 ## Example
 
-See [`examples/experiment-file-v1.json`](examples/experiment-file-v1.json) and
+See [`examples/experiment.json`](examples/experiment.json) and
 its sibling prompt. The example uses the fixed local MCP probe already shipped
 with core; replace its `skills` list with the repositories or local checkouts
 for your experiment. Keep the input file and prompt outside the source target
@@ -34,16 +34,16 @@ The `image` must be an installed image listed in
 `harnesses.codex`, currently `vulnharness-codex:0.145.0-acp1.1.9-r2`).
 Machine config is only the local default: image allowlisting, runtime, extra
 hosts, and mounts. It is not a second copy of the experiment. The experiment
-file owns the V2 condition inputs below.
+file owns the condition inputs below.
 
 ## Fields and path rules
 
 - `schema`: exactly `vulnharness.experiment-file/v1`.
-- `image`: exact configured image tag; it is written unchanged to the V2
+- `image`: exact configured image tag; it is written unchanged to the
   `image` condition file.
 - `models.main`: `id` (`provider/model`) and `effort`.
 - `models.roles.subagent` (optional): one required `id`, `effort`, and
-  `required: true`. This pins only the V2 native child model/effort route; it
+  `required: true`. This pins only the native child model/effort route; it
   does not define portable agent behavior.
 - `prompt_file`: the literal first prompt. No harness template expansion or
   variable substitution occurs.
@@ -71,7 +71,7 @@ file owns the V2 condition inputs below.
 
 Paths in `prompt_file`, local `skills` entries, and MCP `content_path` are
 resolved from the input file, not the process working directory. `~` is
-expanded; environment variables are not. New V2 runs do not copy the raw input
+expanded; environment variables are not. Runs do not copy the raw input
 and do not create `project.json`. They freeze one effective
 `engine/<run>/experiment.json` (factors, first prompt, skill sources and pins,
 and the run environment). The input path and SHA-256 are provenance only.
@@ -83,9 +83,8 @@ material. Credentials are never accepted in this file.
 `--experiment-file` is authoritative. It cannot be combined with `--harness`,
 `--model`, `--effort`, `--thinking`, `--role`, `--mcp-file`, `--prompt-file`, or
 `--task`; conflicts fail before fetch or container start. There is no implicit
-overlay or precedence rule. Calls using the legacy flags remain supported
-without `--experiment-file` and continue using the existing machine/project
-defaults.
+overlay or precedence rule. CLI factor flags remain supported without
+`--experiment-file`, using machine defaults and the frozen run snapshot.
 
 Resume uses the run snapshot. A file-mode run can be continued from the CLI
 once `experiment.json` exists; the input file is required again only when that
@@ -100,7 +99,7 @@ prepared run and do not need the input file again.
 
 ## Authentication
 
-New images read `~/.vulnharness/auth.json` (`vulnharness.auth/v1`):
+Official images read `~/.vulnharness/auth.json` (`vulnharness.auth/v1`):
 `providers.<name> = {"type": "api_key", "key": "..."}`. Each run stages only
 the providers declared by that experiment, mode `0600`, read-only. The image
 adapter converts that document into the harness-native auth file. Official
@@ -126,7 +125,7 @@ are supported. The generic relay records each server's real `initialize` and
 compares those schemas with the frozen list. HTTP and SSE MCP are outside this
 contract.
 
-## Deliberately not in V2
+## Scope
 
 Subagent role descriptions, system instructions, tool permissions, and native
 delegation behavior belong to the harness image factor by design; the
@@ -134,7 +133,7 @@ experiment does not attempt to align them across harnesses. The loader rejects
 `agents` and `behavior` rather than silently treating them as portable inputs.
 The `models.roles.subagent` entry independently pins only the required child
 model and effort, not the child's behavior. No separate agent-definition factor
-or V3 schema is planned for this contract.
+is planned for this contract.
 
 The Codex child route remains distinct from child execution success: the
 known external `/v1/responses` rejection of encrypted Codex child content is a

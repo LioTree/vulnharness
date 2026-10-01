@@ -1,7 +1,7 @@
-"""Strict user-authored input for the already-defined v2 experiment contract.
+"""Strict user-authored input for the experiment contract.
 
 The input file is a convenience layer, not a condition schema. It compiles to
-the existing six v2 condition files and keeps provider transport outside that
+the six condition files and keeps provider transport outside that
 hash. Native credentials and cross-harness agent behavior are deliberately not
 accepted here.
 """
@@ -148,7 +148,7 @@ def _models(raw: Any) -> dict[str, Any]:
     roles_obj = _object(raw_roles, "models.roles")
     if set(roles_obj) - {"subagent"}:
         raise ExperimentError(
-            "experiment-file/v1 supports only the single V2 'subagent' model/effort role"
+            "experiment-file/v1 supports only the single 'subagent' model/effort role"
         )
     roles: dict[str, Any] = {}
     if "subagent" in roles_obj:
@@ -170,7 +170,7 @@ def _models(raw: Any) -> dict[str, Any]:
     providers = {models["main"]["id"].partition("/")[0]}
     providers.update(role["id"].partition("/")[0] for role in models["roles"].values())
     if len(providers) != 1:
-        raise ExperimentError("V2 image adapters require main and child roles to use one provider")
+        raise ExperimentError("image adapters require main and child roles to use one provider")
     return models
 
 
@@ -216,7 +216,7 @@ def _provider_transport(raw: Any, models: dict[str, Any]) -> dict[str, dict[str,
         wire = _text(entry["wire"], f"providers.{name}.wire")
         if wire != "responses":
             raise ExperimentError(
-                f"provider wire {wire!r} is unsupported by the current V2 adapters; expected 'responses'"
+                f"provider wire {wire!r} is unsupported by the adapters; expected 'responses'"
             )
         result[name] = {"base_url": base_url, "wire": wire}
         if "gateway" in entry:
@@ -254,7 +254,7 @@ def _mcp(raw: Any, *, base: Path) -> dict[str, Any]:
                 )
             item["content_path"] = str(path)
         resolved_servers.append(item)
-    # Reuse the existing v2 schema validation, including environment allowlist,
+    # Reuse the condition schema validation, including environment allowlist,
     # pinned content hashes, tool schemas and stdio-only transport.
     pin_mcp({"servers": resolved_servers})
     return {"servers": resolved_servers}

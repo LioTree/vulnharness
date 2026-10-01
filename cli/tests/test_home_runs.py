@@ -8,9 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cli.compose_gen import write_compose
-from cli.harness import HarnessFile, HarnessManifest
+from cli.harness import AcpSpec, CredentialSpec, HarnessFile, HarnessManifest
 from cli.home import DEFAULT_PI_IMAGE, Home
-from cli.main import main
+from cli.tests.current_cli import main
 from cli.run_store import (
     display_name,
     iter_runs,
@@ -28,6 +28,9 @@ PI_MANIFEST = HarnessManifest(
         HarnessFile("models.json", "/root/.pi/agent/models.json"),
     ),
     effort=True,
+    contract="v2",
+    credentials=(CredentialSpec("auth.json"),),
+    acp=AcpSpec(("python3",)),
 )
 
 
@@ -113,7 +116,7 @@ class HomeRunsTest(unittest.TestCase):
                     "--run-id",
                     "t1",
                     "--task",
-                    "{{hunt:logic}}",
+                    "Find a vulnerability",
                     "--no-start",
                 ]
             )
@@ -262,8 +265,8 @@ class HomeRunsTest(unittest.TestCase):
             target.mkdir()
             write_profile(home_root)
             args = ["--home", str(home_root), "--target", str(target), "--no-start"]
-            self.assertEqual(main(["up", *args, "--run-id", "a", "-t", "{{hunt:logic}}"]), 0)
-            self.assertEqual(main(["up", *args, "-t", "{{hunt:logic}}"]), 0)
+            self.assertEqual(main(["up", *args, "--run-id", "a", "-t", "Find a vulnerability"]), 0)
+            self.assertEqual(main(["up", *args, "-t", "Find a vulnerability"]), 0)
             run_ids = sorted(p.name for p in (home_root / "runs").glob("*/tasks/*/runs/*") if p.is_dir())
             self.assertEqual(run_ids, ["a"])
             self.assertEqual(main(["up", *args, "-t", "another prompt"]), 0)

@@ -1,4 +1,4 @@
-"""Prepare a v2 run. The image adapter compiles native config; the host does not mount it."""
+"""Prepare a run. The image adapter compiles native config; the host does not mount it."""
 
 from __future__ import annotations
 

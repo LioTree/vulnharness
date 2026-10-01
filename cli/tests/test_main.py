@@ -6,8 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from cli.harness import HarnessFile, HarnessManifest
-from cli.main import has_compose_project_flag, is_grok_oauth_name, main
+from cli.harness import AcpSpec, CredentialSpec, HarnessFile, HarnessManifest
+from cli.main import has_compose_project_flag, is_grok_oauth_name
+from cli.tests.current_cli import main
 
 PI_MANIFEST = HarnessManifest(
     id="pi",
@@ -16,6 +17,9 @@ PI_MANIFEST = HarnessManifest(
         HarnessFile("models.json", "/root/.pi/agent/models.json"),
     ),
     effort=True,
+    contract="v2",
+    credentials=(CredentialSpec("auth.json"),),
+    acp=AcpSpec(("python3",)),
 )
 
 
@@ -32,6 +36,20 @@ def _init_up(home: Path, target: Path, *extra: str) -> int:
 
 
 class CliMainTest(unittest.TestCase):
+    def test_retired_image_is_rejected_before_fetch_or_run_creation(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "target"
+            target.mkdir()
+            script = root / "fetch.sh"
+            script.write_text(f"touch {root / 'fetch-ran'}\n")
+            retired = HarnessManifest(id="pi", files=(), effort=True)
+            with patch("cli.main.read_manifest", return_value=retired):
+                with self.assertRaisesRegex(SystemExit, "retired non-ACP"):
+                    main(["up", "--home", str(root / "home"), "--target", str(target), "--fetch", str(script), "--no-start"])
+            self.assertFalse((root / "fetch-ran").exists())
+            self.assertFalse(list((root / "home" / "engine").glob("*/experiment.json")))
+
     def setUp(self) -> None:
         self._manifest = patch("cli.main.read_manifest", return_value=PI_MANIFEST)
         self._manifest.start()

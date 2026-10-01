@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from cli.experiment import ExperimentError, pin_mcp
 from cli.mcp_sources import prepare_sources, source_spec, tree_digest, validate_lock
-from cli.up_v2 import stage_mcp, staged_mcp_matches
+from cli.launch import stage_mcp, staged_mcp_matches
 
 
 class McpSourcesTest(unittest.TestCase):

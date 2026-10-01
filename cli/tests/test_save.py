@@ -8,13 +8,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from cli.harness import HarnessFile, HarnessManifest
-from cli.main import main
+from cli.harness import AcpSpec, CredentialSpec, HarnessFile, HarnessManifest
+from cli.tests.current_cli import main
 
 PI_MANIFEST = HarnessManifest(
     id="pi",
     files=(HarnessFile("auth.json", "/root/.pi/agent/auth.json"),),
     effort=True,
+    contract="v2",
+    credentials=(CredentialSpec("auth.json"),),
+    acp=AcpSpec(("python3",)),
 )
 
 
@@ -94,6 +97,7 @@ class SaveAndFetchTest(unittest.TestCase):
                             str(target),
                             "--fetch",
                             str(script),
+                            "--new",
                             "--no-start",
                         ]
                     )
@@ -133,7 +137,7 @@ class SaveAndFetchTest(unittest.TestCase):
                         "--target",
                         str(target),
                         "--model",
-                        "grok",
+                        "grok-oauth/grok-4.6",
                         "--effort",
                         "high",
                         "--task",
@@ -175,7 +179,7 @@ class SaveAndFetchTest(unittest.TestCase):
             )
             task = next((vuln / "tasks").iterdir())
             self.assertEqual((task / "image").read_text(encoding="utf-8"), "vulnharness-pi:0.85.1\n")
-            self.assertEqual((task / "model").read_text(encoding="utf-8"), "grok\nhigh\n")
+            self.assertEqual(json.loads((task / "models").read_text())["main"], {"id": "grok-oauth/grok-4.6", "effort": "high"})
             self.assertEqual((task / "prompt.md").read_text(encoding="utf-8"), "find it\n")
             saved = task / "runs" / "s1"
             self.assertTrue((saved / "trajectory.tar.gz").is_file())

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""V2 contract tests. ACP loopback is a protocol test, not live validation."""
+"""Experiment contract tests. ACP loopback is not live validation."""
 
 from __future__ import annotations
 
@@ -881,7 +881,7 @@ class VerifyOnlyAndProbeTests(unittest.TestCase):
 
     def test_mcp_basename_collision_and_secret_env_fail_closed(self) -> None:
         from cli.experiment import ExperimentError, pin_mcp
-        from cli.up_v2 import stage_mcp, staged_mcp_matches
+        from cli.launch import stage_mcp, staged_mcp_matches
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

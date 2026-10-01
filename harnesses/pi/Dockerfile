@@ -1,9 +1,8 @@
-FROM vulnharness-base
-
+# Install the pinned Pi CLI on vulnharness-base. Do not overwrite recorded tags.
+ARG BASE_IMAGE=vulnharness-base
+FROM ${BASE_IMAGE}
 ENV VULNHARNESS_TASK_TEMPLATES=/opt/vulnharness/task-templates
-
 RUN mkdir -p /root/.pi/agent /opt/vulnharness
-
 ARG NPM_REGISTRY=https://registry.npmjs.org/
 RUN npm config set registry "$NPM_REGISTRY" \
     && npm config set fetch-retries 5 \
@@ -16,13 +15,14 @@ RUN npm config set registry "$NPM_REGISTRY" \
     && GIT_TERMINAL_PROMPT=0 pi install --approve -l https://github.com/LioTree/pi-teams@vulnharness \
     && pi install --approve -l npm:pi-web-access@0.29.0 \
     && npm cache clean --force
-
-# models.json and web-search.json come from the host profile at start.
-# settings.json here only holds harness defaults; model and effort come from env.
-COPY settings.json /root/.pi/agent/settings.json
-COPY web-search.json /root/.pi/web-search.json
-COPY launch.sh /opt/vulnharness/launch.sh
-COPY harness.json /opt/vulnharness/harness.json
-COPY task-templates/ /opt/vulnharness/task-templates/
-COPY image-workspace/ /workspace/
-RUN chmod +x /opt/vulnharness/launch.sh
+COPY harnesses/pi/settings.json /root/.pi/agent/settings.json
+COPY harnesses/pi/web-search.json /root/.pi/web-search.json
+COPY harnesses/pi/task-templates/ /opt/vulnharness/task-templates/
+COPY harnesses/pi/image-workspace/ /workspace/
+ENV PYTHONPATH=/opt/vulnharness
+COPY cli /opt/vulnharness/cli
+COPY harnesses/launch.sh /opt/vulnharness/launch.sh
+COPY harnesses/pi/harness.json /opt/vulnharness/harness.json
+COPY base/apply_contract.py /opt/vulnharness/apply_contract.py
+COPY harnesses/pi/pi-mcp-extension.mjs /opt/vulnharness/pi-mcp-extension.mjs
+RUN chmod +x /opt/vulnharness/launch.sh && pi --version | grep -F 0.85.1

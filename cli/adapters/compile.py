@@ -1,4 +1,4 @@
-"""Compile one v2 experiment into native harness config inside a run.
+"""Compile one experiment into native harness config inside a run.
 
 These functions do not read host Pi models.json, Codex config.toml, or
 OpenCode opencode.json. Child model routing is native to each harness; ACP
@@ -343,7 +343,7 @@ def compile_for(
 ) -> dict[str, Any]:
     compiler = COMPILERS.get(harness)
     if compiler is None:
-        raise CompileError(f"no v2 adapter for harness {harness!r}")
+        raise CompileError(f"no adapter for harness {harness!r}")
     try:
         if harness == "codex":
             return compiler(experiment, auth, include_mcp=include_mcp)

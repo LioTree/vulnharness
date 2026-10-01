@@ -30,7 +30,7 @@ def main() -> int:
         include_mcp = harness_doc.get("mcp_registration") != "acp-session"
         compiled = compile_for(harness, experiment, auth, include_mcp=include_mcp)
     except (OSError, json.JSONDecodeError, CompileError, CredentialError) as exc:
-        print(f"v2 adapter: {exc}", flush=True)
+        print(f"adapter: {exc}", flush=True)
         return 2
     for name, text in compiled.items():
         if name in {"policy", "env", "paths", "policy_extra"}:
@@ -63,7 +63,7 @@ def main() -> int:
         + "\n",
         encoding="utf-8",
     )
-    print(f"v2 adapter compiled {harness} policy={compiled.get('policy')}", flush=True)
+    print(f"adapter compiled {harness} policy={compiled.get('policy')}", flush=True)
     return 0
 
 

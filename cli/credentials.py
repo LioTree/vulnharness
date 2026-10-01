@@ -1,7 +1,7 @@
 """Provider-scoped API keys. Native authentication is an image-adapter output.
 
 OAuth belongs to an external gateway, not to concurrent harness containers.
-The old helpers below remain read-compatible for historical V2 adapters; new
+The old helpers below remain read-compatible for historical adapters; official
 runs stage the versioned, shared authentication document without writeback.
 """
 

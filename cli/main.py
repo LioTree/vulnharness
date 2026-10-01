@@ -16,16 +16,10 @@ import tempfile
 from pathlib import Path
 
 from cli.credentials import stage_run_credentials, sync_staged_writeback, stage_auth
-from cli.condition import (
-    condition_bodies,
-    condition_id,
-    read_condition,
-    skill_records,
-    write_condition,
-)
+from cli.condition import skill_records
 from cli.experiment import read_condition_v2, write_condition_v2
 from cli.experiment_file import FILE_SCHEMA, ExperimentFile, load_experiment_file
-from cli.up_v2 import (
+from cli.launch import (
     assemble_experiment,
     dump_experiment,
     load_home_providers,
@@ -271,38 +265,6 @@ def project_file(home: Home, tid: str) -> Path:
     return home.runs_root / tid / "project.json"
 
 
-def load_or_freeze_project(
-    home: Home,
-    tid: str,
-    cfg: dict,
-    mounts: list[dict],
-    *,
-    freeze_skills: bool = True,
-) -> dict:
-    path = project_file(home, tid)
-    if path.is_file():
-        data = json.loads(path.read_text(encoding="utf-8"))
-        known = {json.dumps(item, sort_keys=True) for item in data.get("mounts") or []}
-        added = [item for item in mounts if json.dumps(item, sort_keys=True) not in known]
-        if added:
-            data.setdefault("mounts", []).extend(added)
-            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        if freeze_skills and "skills" not in data:
-            data["skills"] = home.skill_sources(cfg)
-            path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-        return data
-    data = {
-        "runtime": cfg.get("runtime"),
-        "extra_hosts": list(cfg.get("extra_hosts") or []),
-        "mounts": mounts,
-    }
-    if freeze_skills:
-        data["skills"] = home.skill_sources(cfg)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
-    return data
-
-
 def prompt_from_args(args: argparse.Namespace, prev: dict) -> str:
     if getattr(args, "prompt_file", None) and getattr(args, "task", None):
         raise SystemExit("error: pass --prompt-file or --task, not both")
@@ -393,7 +355,7 @@ def _wait_acp(
 
 
 def check_experiment_file_snapshot(ref: RunRef, source: ExperimentFile) -> bool:
-    """Reject accidental reuse of a V2 run with different non-hash inputs.
+    """Reject accidental reuse of a run with different non-hash inputs.
 
     The source snapshot lives in the private engine directory, not in the target
     tree or public benchmark archive. The return value says this is an existing
@@ -403,13 +365,13 @@ def check_experiment_file_snapshot(ref: RunRef, source: ExperimentFile) -> bool:
     if snapshot.is_file():
         if snapshot.read_bytes() != source.raw:
             raise SystemExit(
-                "error: this V2 run was prepared from different experiment-file bytes; "
+                "error: this run was prepared from different experiment-file bytes; "
                 "use --new to preserve both provider/provenance configurations"
             )
         return True
     if ref.run_dir.is_dir() and any(ref.run_dir.iterdir()):
         raise SystemExit(
-            "error: this V2 run predates --experiment-file; use --new instead of "
+            "error: this run predates --experiment-file; use --new instead of "
             "rewriting its run provenance"
         )
     return False
@@ -438,7 +400,7 @@ def _lock_snapshot(home: Home, tid: str, args: argparse.Namespace, prev: dict) -
     return {}
 
 
-def cmd_up_v2(
+def launch_experiment(
     args: argparse.Namespace,
     *,
     home: Home,
@@ -471,7 +433,7 @@ def cmd_up_v2(
         model = (args.model or "").strip() or str(prev.get("model") or "").strip()
         effort = resolve_effort(args, prev) or ""
         if not model or not effort:
-            raise SystemExit("error: v2 requires --model provider/model and --effort")
+            raise SystemExit("error: experiments require --model provider/model and --effort")
         previous_effective = lock_snapshot
         roles = list(getattr(args, "role", None) or [])
         if not roles:
@@ -482,6 +444,8 @@ def cmd_up_v2(
             mcp_input = previous_effective.get("mcp") or {"servers": []}
         providers = previous_effective.get("providers") or load_home_providers(home)
         prompt = prompt_from_args(args, prev)
+    if effort and not manifest.effort:
+        raise SystemExit(f"error: harness {harness} does not accept --effort")
     mcp_input = reuse_saved_locks(mcp_input, lock_snapshot)
     mcp_input = prepare_sources(mcp_input, home.root / "cache" / "mcp", image)
     experiment, models = assemble_experiment(
@@ -546,7 +510,7 @@ def cmd_up_v2(
             if effective != saved:
                 raise SystemExit("error: effective experiment configuration changed; use --new")
         else:
-            # Old V2 snapshots have no environment object. Keep using the
+            # Historical snapshots have no environment object. Keep using the
             # recorded runtime/hosts and do not rewrite the snapshot.
             provenance_path = ref.run_dir / "provenance.json"
             if provenance_path.is_file():
@@ -559,7 +523,7 @@ def cmd_up_v2(
                 check_experiment_file_snapshot(ref, experiment_file)
     if has_file_snapshot:
         if fetch and has_file_snapshot:
-            raise SystemExit("error: --fetch on an existing V2 run requires --new")
+            raise SystemExit("error: --fetch on an existing run requires --new")
         provenance_path = ref.run_dir / "provenance.json"
         if has_file_snapshot and provenance_path.is_file():
             previous_provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
@@ -583,7 +547,7 @@ def cmd_up_v2(
     task_dir = ref.run_dir.parent.parent
     if (task_dir / "schema").is_file():
         if read_condition_v2(task_dir) != files:
-            raise SystemExit(f"error: {task_dir} v2 condition files do not match this run")
+            raise SystemExit(f"error: {task_dir} condition files do not match this run")
     if fetch:
         refuse_fetch_with_live_run(home, tid)
         code = run_fetch(Path(fetch), target)
@@ -701,7 +665,7 @@ def cmd_up_v2(
             for item in discover_skills(checkout, kind="runtime")
         ],
     )
-    print(f"[ok] v2 condition {cond}", file=sys.stderr)
+    print(f"[ok] condition {cond}", file=sys.stderr)
     print(f"[ok] project {ref.project}", file=sys.stderr)
     print(f"[ok] run     {ref.run_dir}", file=sys.stderr)
     if args.no_start:
@@ -727,7 +691,7 @@ def cmd_up_v2(
             text=True,
         )
         detail = (logs.stdout or logs.stderr or "").strip()
-        raise SystemExit(f"error: {ref.project} did not become v2-ready\n{detail}")
+        raise SystemExit(f"error: {ref.project} did not become ACP-ready\n{detail}")
     import secrets
 
     verify_only = bool(getattr(args, "verify_only", False))
@@ -841,7 +805,7 @@ def _launch_follow_up(
         raise SystemExit("error: run provenance has no image")
     manifest = read_manifest(image)
     if manifest.contract != "v2" or manifest.acp is None:
-        raise SystemExit("error: follow-up requires a v2 ACP harness")
+        raise SystemExit("error: follow-up requires an ACP harness")
     if not run_container_names(ref):
         ready_marker = ref.run_dir / "trajectory" / ".vulnharness-v2-ready"
         if ready_marker.exists():
@@ -859,7 +823,7 @@ def _launch_follow_up(
             break
         time.sleep(1)
     if not ready_ok:
-        raise SystemExit(f"error: {ref.project} did not become v2-ready")
+        raise SystemExit(f"error: {ref.project} did not become ACP-ready")
     _status_file = ref.run_dir / "acp-status.json"
     _status_file.write_text(
         json.dumps(
@@ -979,8 +943,6 @@ def cmd_up(args: argparse.Namespace) -> int:
             raise SystemExit(
                 f"error: image {image!r} must be configured as harnesses[{harness!r}]"
             )
-        if manifest.contract != "v2":
-            raise SystemExit("error: --experiment-file currently supports V2 harness images only")
     else:
         if prev.get("experiment_input") and not (Path(prev.get("engine_dir", "/nonexistent")) / "experiment.json").is_file():
             raise SystemExit(
@@ -993,146 +955,35 @@ def cmd_up(args: argparse.Namespace) -> int:
         )
         image = configured_harnesses[harness]
         manifest = read_manifest(image)
-    if manifest.contract == "v2":
-        if experiment_file is not None:
-            cfg = {**cfg, **experiment_file.environment}
-        frozen = cfg
-        previous_path = Path(prev.get("engine_dir", "/nonexistent")) / "experiment.json"
-        if experiment_file is None and previous_path.is_file():
-            previous_skills = json.loads(previous_path.read_text(encoding="utf-8")).get("skills")
-            if isinstance(previous_skills, dict):
-                frozen = {**cfg, "skills": previous_skills.get("sources", [])}
-    else:
-        frozen = load_or_freeze_project(
-        home,
-        tid,
-        cfg,
-        [m.as_record() for m in mounts_from_config(home, cfg)],
-        freeze_skills=experiment_file is None,
-    )
+    if manifest.contract != "v2" or manifest.acp is None:
+        raise SystemExit("error: retired non-ACP harness image; configure a current ACP image")
+    if experiment_file is not None:
+        cfg = {**cfg, **experiment_file.environment}
+    frozen = cfg
+    previous_path = Path(prev.get("engine_dir", "/nonexistent")) / "experiment.json"
+    if experiment_file is None and previous_path.is_file():
+        previous_skills = json.loads(previous_path.read_text(encoding="utf-8")).get("skills")
+        if isinstance(previous_skills, dict):
+            frozen = {**cfg, "skills": previous_skills.get("sources", [])}
     cfg = {
         **cfg,
         "runtime": frozen.get("runtime", cfg.get("runtime")),
         "extra_hosts": frozen.get("extra_hosts", cfg.get("extra_hosts")),
         "mounts": frozen.get("mounts", cfg.get("mounts")),
     }
-    if manifest.contract == "v2":
-        return cmd_up_v2(
-            args,
-            home=home,
-            target=target,
-            tid=tid,
-            cfg=cfg,
-            frozen=frozen,
-            harness=harness,
-            image=image,
-            manifest=manifest,
-            prev=prev,
-            experiment_file=experiment_file,
-        )
-    model = (args.model or "").strip() or str(prev.get("model") or "").strip()
-    effort = resolve_effort(args, prev) or ""
-    if effort and not manifest.effort:
-        raise SystemExit(f"error: harness {harness} does not accept --effort")
-    require_secrets(home, manifest.id, manifest.requires)
-    checkouts = home.ensure_skill_checkouts({"skills": frozen.get("skills") or []})
-    prompt = prompt_from_args(args, prev)
-    skill_text, skill_digest = skill_records(checkouts)
-    bodies = condition_bodies(
-        image=image,
-        model=model,
-        effort=effort,
-        prompt=prompt,
-        skills=skill_text,
-    )
-    cond = condition_id(bodies)
-    fetch = getattr(args, "fetch", None)
-    if fetch:
-        refuse_fetch_with_live_run(home, tid)
-        code = run_fetch(Path(fetch), target)
-        if code:
-            return code
-    ref = resolve_up_ref(home, args, condition=cond)
-    running = run_container_names(ref)
-    if running:
-        print(f"[ok] already up {ref.project} ({', '.join(running)})", file=sys.stderr)
-        print(f"[ok] run {ref.run_dir}", file=sys.stderr)
-        print(f"[ok] exec: vulnharness exec --target {ref.target}", file=sys.stderr)
-        return 0
-    task_dir = ref.run_dir.parent.parent
-    if (task_dir / "image").is_file():
-        if read_condition(task_dir) != bodies:
-            raise SystemExit(f"error: {task_dir} condition files do not match this run")
-    else:
-        write_condition(task_dir, bodies)
-    if fetch:
-        shutil.copyfile(Path(fetch).expanduser().resolve(), ref.run_dir / "fetch.sh")
-    digest = image_digest(image)
-    if digest:
-        (ref.run_dir / "image.digest").write_text(digest + "\n", encoding="utf-8")
-    if skill_digest:
-        (ref.run_dir / "skills.digest").write_text(skill_digest, encoding="utf-8")
-    provenance = run_provenance(
+    return launch_experiment(
+        args,
+        home=home,
         target=target,
-        image=image,
-        image_id=digest,
-        harness_id=manifest.id,
-        harness_version=manifest.version,
-        profile=home.profile_dir(manifest.id),
-        files=manifest.files,
-        model=model,
-        effort=effort,
-        runtime=str(cfg.get("runtime") or ""),
-        extra_hosts=[str(item) for item in (cfg.get("extra_hosts") or [])],
-        fetch_used=bool(fetch),
-    )
-    (ref.run_dir / "provenance.json").write_text(
-        json.dumps(provenance, indent=2) + "\n", encoding="utf-8"
-    )
-    task = prompt.strip() or None
-    extras = extra_mounts_for_up(home, args, ref)
-    cfg_n = len(mounts_from_config(home, cfg))
-    write_compose(
-        home,
-        ref,
-        image=image,
-        profile=home.profile_dir(manifest.id),
-        skill_checkouts=checkouts,
-        files=manifest.files,
-        task=task,
-        mounts=extras,
-        config=cfg,
-        model=model or None,
-        effort=effort or None,
-    )
-    record_run(
-        home,
-        ref,
-        extra_mounts=[m.as_record() for m in extras[cfg_n:]],
-        model=model or None,
-        effort=effort or None,
+        tid=tid,
+        cfg=cfg,
+        frozen=frozen,
         harness=harness,
         image=image,
-        condition=cond,
-        prompt=prompt or None,
+        manifest=manifest,
+        prev=prev,
+        experiment_file=experiment_file,
     )
-    write_skills_lock(
-        ref.run_dir / "skills.lock.json",
-        [
-            item
-            for checkout in checkouts
-            for item in discover_skills(checkout, kind="runtime")
-        ],
-    )
-    print(f"[ok] project {ref.project}", file=sys.stderr)
-    print(f"[ok] target  {ref.target}", file=sys.stderr)
-    print(f"[ok] run     {ref.run_dir}", file=sys.stderr)
-    if args.no_start:
-        return 0
-    compose_run(ref, "up", "-d")
-    compose_run(ref, "ps", check=False)
-    print(f"[ok] up {ref.project} (resident; down with vulnharness down)")
-    return 0
 
 
 def cmd_down(args: argparse.Namespace) -> int:
@@ -1142,12 +993,12 @@ def cmd_down(args: argparse.Namespace) -> int:
     if not ref.compose_file.is_file():
         raise SystemExit(f"error: no generated compose for {ref.project}")
     compose_run(ref, "down")
-    _sync_v2_writeback(home, ref)
+    _sync_legacy_credentials(home, ref)
     print(f"[ok] down {ref.project}")
     return 0
 
 
-def _sync_v2_writeback(home: Home, ref) -> None:
+def _sync_legacy_credentials(home: Home, ref) -> None:
     spec_path = ref.engine_dir / "credential-writeback.json"
     if not spec_path.is_file():
         return
@@ -1283,7 +1134,7 @@ def build_parser() -> argparse.ArgumentParser:
     auth_migrate = sub.add_parser("auth-migrate", help="non-destructively migrate legacy profile API keys into shared auth.json")
     auth_migrate.add_argument("--home")
     auth_migrate.set_defaults(func=cmd_auth_migrate)
-    follow = sub.add_parser("follow-up", help="send one human follow-up on the current v2 run")
+    follow = sub.add_parser("follow-up", help="send one human follow-up on the current run")
     add_common_opts(follow)
     follow.add_argument("--run-id", dest="run_id", default=None)
     follow.add_argument("--text-file", required=True, help="human follow-up text; not written to prompt.md")
@@ -1301,7 +1152,7 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument(
         "--experiment-file",
         default=None,
-        help="versioned JSON input for a V2 experiment; exclusive with factor flags",
+        help="JSON experiment input; exclusive with factor flags",
     )
     up.add_argument("--prompt-file", default=None, help="first prompt file; stored as prompt.md")
     up.add_argument(
