@@ -269,7 +269,9 @@ def _require_saved_digest(work: Path, prepared_sha256):
         raise ExperimentError("rebuilt MCP content does not match the saved prepared tree")
 
 
-def prepare_sources(document, cache: Path, image: str):
+def prepare_sources(document, cache: Path, image: str, *, image_id: str | None = None):
+    # Image tags can move; installation caches belong to the actual image.
+    cache_image = image_id or image
     result = []
     for raw in document.get("servers", []):
         if "source" not in raw:
@@ -282,7 +284,7 @@ def prepare_sources(document, cache: Path, image: str):
             lock = validate_lock(raw["lock"] if had_lock else _resolve_npm_lock(source, image, cache))
             # A saved lock may reuse a verified cache. A first resolve installs
             # fresh so a pre-seeded cache cannot replace the registry pin.
-            hit = _reuse(cache, source, image, lock, prepared_sha256) if had_lock or prepared_sha256 else None
+            hit = _reuse(cache, source, cache_image, lock, prepared_sha256) if had_lock or prepared_sha256 else None
             if hit:
                 result.append(_prepared(raw, source, *hit))
                 continue
@@ -291,16 +293,16 @@ def prepare_sources(document, cache: Path, image: str):
                 work = Path(tmp)
                 _install_npm(work, source, lock, image)
                 _require_saved_digest(work, prepared_sha256)
-                if not had_lock and not prepared_sha256 and _cache_dir(cache, source, image, lock).exists():
+                if not had_lock and not prepared_sha256 and _cache_dir(cache, source, cache_image, lock).exists():
                     fresh = tree_digest(work)
-                    frozen, directory = _verify_cache(_cache_dir(cache, source, image, lock), source, lock, fresh), _cache_dir(cache, source, image, lock)
+                    frozen, directory = _verify_cache(_cache_dir(cache, source, cache_image, lock), source, lock, fresh), _cache_dir(cache, source, cache_image, lock)
                     result.append(_prepared(raw, source, frozen, directory))
                     continue
-                frozen = _publish(work, cache, source, image, lock)
-            result.append(_prepared(raw, source, frozen, _cache_dir(cache, source, image, lock)))
+                frozen = _publish(work, cache, source, cache_image, lock)
+            result.append(_prepared(raw, source, frozen, _cache_dir(cache, source, cache_image, lock)))
             continue
         lookup = raw["lock"] if "lock" in raw else None
-        hit = _reuse(cache, source, image, lookup, prepared_sha256)
+        hit = _reuse(cache, source, cache_image, lookup, prepared_sha256)
         if hit:
             result.append(_prepared(raw, source, *hit))
             continue
@@ -310,11 +312,11 @@ def prepare_sources(document, cache: Path, image: str):
             checkout, lock = _checkout_git(work, source, lookup)
             if (checkout / "package.json").exists():
                 _run(npm_command(checkout, image, "ci", "--no-audit", "--fund=false"))
-            hit = _reuse(cache, source, image, lock, prepared_sha256)
+            hit = _reuse(cache, source, cache_image, lock, prepared_sha256)
             if hit:
                 result.append(_prepared(raw, source, *hit))
                 continue
             _require_saved_digest(work, prepared_sha256)
-            frozen = _publish(work, cache, source, image, lock)
-        result.append(_prepared(raw, source, frozen, _cache_dir(cache, source, image, frozen["lock"])))
+            frozen = _publish(work, cache, source, cache_image, lock)
+        result.append(_prepared(raw, source, frozen, _cache_dir(cache, source, cache_image, frozen["lock"])))
     return {"servers": result}

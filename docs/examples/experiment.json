@@ -19,32 +19,16 @@
   "mcp": {
     "servers": [
       {
-        "name": "probe",
-        "command": "python3",
-        "content_path": "../../mcp/probe.py",
-        "content_sha256": "6b7ab2c9148e264ed2b206ad5ac350c30c1bac6bd7692d105a62e4fa472df620",
-        "env": [
-          {
-            "name": "VULNHARNESS_MCP_LOG",
-            "value": "/var/lib/vulnharness/trajectory/mcp-probe.jsonl"
-          }
-        ],
-        "tools": [
-          {
-            "name": "vulnharness_probe",
-            "inputSchema": {
-              "type": "object",
-              "properties": {
-                "nonce": {
-                  "type": "string",
-                  "description": "Caller-supplied nonce"
-                }
-              },
-              "required": ["nonce"],
-              "additionalProperties": false
-            }
-          }
-        ]
+        "name": "filesystem",
+        "source": {
+          "type": "npm",
+          "registry": "https://registry.npmjs.org",
+          "package": "@modelcontextprotocol/server-filesystem",
+          "version": "2025.8.21",
+          "bin": "mcp-server-filesystem"
+        },
+        "args": ["/workspace/target"],
+        "tools": []
       }
     ]
   },

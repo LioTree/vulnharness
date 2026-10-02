@@ -44,7 +44,7 @@ def load_skill_meta(skill_dir: Path, *, default_kind: str) -> dict[str, Any]:
     return meta
 
 
-def discover_skills(root: Path, *, kind: str) -> list[dict[str, Any]]:
+def discover_skills(root: Path, *, kind: str, include_digest: bool = True) -> list[dict[str, Any]]:
     if not root.is_dir():
         return []
     found: list[dict[str, Any]] = []
@@ -54,7 +54,8 @@ def discover_skills(root: Path, *, kind: str) -> list[dict[str, Any]]:
         skill_dir = skill_md.parent
         meta = load_skill_meta(skill_dir, default_kind=kind)
         meta["path"] = skill_dir.relative_to(root).as_posix()
-        meta["digest"] = dir_digest(skill_dir)
+        if include_digest:
+            meta["digest"] = dir_digest(skill_dir)
         found.append(meta)
     return found
 

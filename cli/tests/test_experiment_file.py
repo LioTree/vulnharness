@@ -3,19 +3,27 @@ from __future__ import annotations
 import hashlib
 import json
 import tempfile
+import subprocess
 import unittest
 from pathlib import Path
 
 from cli.experiment import ExperimentError, condition_id_v2
 from cli.experiment_file import FILE_SCHEMA, load_experiment_file
 from cli.launch import stage_mcp, v2_files
+from cli.mcp_sources import prepare_sources
 
 
 def sample_document(root: Path) -> dict:
     (root / "prompt.md").write_text("Review the read-only target.\n", encoding="utf-8")
     (root / "skills-checkout").mkdir(exist_ok=True)
-    script = root / "probe.py"
+    repo = root / "mcp-repo"
+    repo.mkdir()
+    script = repo / "probe.py"
     script.write_text("# pinned probe\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "probe"], check=True)
+    commit = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
     return {
         "schema": FILE_SCHEMA,
         "image": "vulnharness-codex:0.145.0-v2",
@@ -36,8 +44,7 @@ def sample_document(root: Path) -> dict:
                 {
                     "name": "probe",
                     "command": "python3",
-                    "content_path": "probe.py",
-                    "content_sha256": hashlib.sha256(script.read_bytes()).hexdigest(),
+                    "source": {"type": "git", "url": repo.as_uri(), "commit": commit, "entry": "probe.py"},
                     "env": [
                         {
                             "name": "VULNHARNESS_MCP_LOG",
@@ -87,13 +94,12 @@ class ExperimentFileTest(unittest.TestCase):
 
             loaded = load_experiment_file(path)
             self.assertEqual(loaded.path, path.resolve())
-            self.assertEqual(loaded.sha256, hashlib.sha256(raw).hexdigest())
+            self.assertEqual(loaded.raw, raw)
             self.assertEqual(loaded.prompt, "Review the read-only target.\n")
             self.assertEqual(loaded.prompt_path, (root / "prompt.md").resolve())
             self.assertEqual(loaded.skills, (str((root / "skills-checkout").resolve()),))
             server = loaded.mcp["servers"][0]
-            self.assertEqual(server["content_path"], str((root / "probe.py").resolve()))
-            self.assertEqual(server["content_sha256"], data["mcp"]["servers"][0]["content_sha256"])
+            self.assertEqual(server["source"], data["mcp"]["servers"][0]["source"])
             self.assertEqual(loaded.models["roles"]["subagent"]["required"], True)
             self.assertEqual(loaded.providers["grok-oauth"]["wire"], "responses")
 
@@ -105,7 +111,7 @@ class ExperimentFileTest(unittest.TestCase):
             write_document(path, data)
             first = load_experiment_file(path)
             first_mcp_dir = root / "stage-a"
-            first_mcp = stage_mcp(first.mcp, first_mcp_dir)
+            first_mcp = stage_mcp(prepare_sources(first.mcp, root / "cache", first.image), first_mcp_dir)
             first_files, first_condition = v2_files(
                 image=first.image,
                 models=first.models,
@@ -117,7 +123,7 @@ class ExperimentFileTest(unittest.TestCase):
             data["providers"]["grok-oauth"]["base_url"] = "https://other-gateway.example/v1"
             write_document(path, data)
             second = load_experiment_file(path)
-            second_mcp = stage_mcp(second.mcp, root / "stage-b")
+            second_mcp = stage_mcp(prepare_sources(second.mcp, root / "cache", second.image), root / "stage-b")
             second_files, second_condition = v2_files(
                 image=second.image,
                 models=second.models,
@@ -125,7 +131,7 @@ class ExperimentFileTest(unittest.TestCase):
                 skills="skills-checkout@abc123 skills\n",
                 mcp=second_mcp,
             )
-            self.assertNotEqual(first.sha256, second.sha256)
+            self.assertNotEqual(first.raw, second.raw)
             self.assertNotEqual(
                 first.providers["grok-oauth"]["base_url"],
                 second.providers["grok-oauth"]["base_url"],
@@ -137,10 +143,10 @@ class ExperimentFileTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             data = sample_document(root)
-            (root / "probe.py").write_text("# changed\n", encoding="utf-8")
+            data["mcp"]["servers"][0]["content_path"] = "probe.py"
             path = root / "experiment.json"
             write_document(path, data)
-            with self.assertRaisesRegex(ExperimentError, "does not match"):
+            with self.assertRaisesRegex(ExperimentError, "unsupported keys"):
                 load_experiment_file(path)
 
     def test_rejects_agents_credentials_unknown_keys_and_cli_style_overlays(self) -> None:
@@ -235,8 +241,8 @@ class ExperimentFileTest(unittest.TestCase):
         loaded = load_experiment_file(example)
         self.assertEqual(loaded.image, "vulnharness-codex:0.145.0-acp1.1.9-r2")
         self.assertEqual(
-            loaded.mcp["servers"][0]["content_sha256"],
-            "6b7ab2c9148e264ed2b206ad5ac350c30c1bac6bd7692d105a62e4fa472df620",
+            loaded.mcp["servers"][0]["source"]["version"],
+            "2025.8.21",
         )
 
 

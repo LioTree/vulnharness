@@ -8,7 +8,6 @@ accepted here.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
 from dataclasses import dataclass, field
@@ -35,7 +34,6 @@ _ROOT_KEYS = {
 class ExperimentFile:
     path: Path
     raw: bytes
-    sha256: str
     image: str
     models: dict[str, Any]
     prompt: str
@@ -238,21 +236,11 @@ def _mcp(raw: Any, *, base: Path) -> dict[str, Any]:
         server = _object(raw_server, label)
         _keys(
             server,
-            required={"name"} if "source" in server else {"name", "command", "content_sha256"},
-            optional={"transport", "args", "env", "tools", "content_path", "source", "lock", "command", "content_sha256", "prepared_sha256"} if "source" in server else {"transport", "args", "env", "tools", "content_path"},
+            required={"name", "source"},
+            optional={"transport", "args", "env", "tools", "lock", "command"},
             label=label,
         )
         item = dict(server)
-        content_path = item.get("content_path")
-        if content_path is not None:
-            path = _relative_file(content_path, base=base, label=f"{label}.content_path")
-            expected = item.get("content_sha256")
-            actual = hashlib.sha256(path.read_bytes()).hexdigest()
-            if expected != actual:
-                raise ExperimentError(
-                    f"{label}.content_sha256 does not match {path}; refusing to stage different MCP bytes"
-                )
-            item["content_path"] = str(path)
         resolved_servers.append(item)
     # Reuse the condition schema validation, including environment allowlist,
     # pinned content hashes, tool schemas and stdio-only transport.
@@ -308,7 +296,6 @@ def load_experiment_file(path: Path) -> ExperimentFile:
     return ExperimentFile(
         path=source,
         raw=raw,
-        sha256=hashlib.sha256(raw).hexdigest(),
         image=image,
         models=models,
         prompt=prompt,

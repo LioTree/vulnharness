@@ -73,7 +73,8 @@ class ConditionV2Test(unittest.TestCase):
                             "name": "probe",
                             "command": "python3",
                             "args": ["/run/vulnharness/mcp/probe.py"],
-                            "content_sha256": "a" * 64,
+                            "source": {"type": "git", "url": "https://example.invalid/probe.git", "commit": "a" * 40, "entry": "probe.py"},
+                            "lock": None,
                             "env": [
                                 {
                                     "name": "VULNHARNESS_MCP_LOG",

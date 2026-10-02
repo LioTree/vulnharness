@@ -31,6 +31,7 @@ def assemble_experiment(
     mcp: dict[str, Any],
     providers: dict[str, Any],
     behavior: Any = None,
+    legacy: bool = False,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     reject_behavior(behavior)
     role_map = {}
@@ -43,7 +44,7 @@ def assemble_experiment(
     provider = models["main"]["id"].partition("/")[0]
     if provider not in providers:
         raise ExperimentError(f"provider {provider!r} is not in the provider transport")
-    pinned = pin_mcp(mcp)
+    pinned = pin_mcp(mcp, legacy=legacy)
     experiment = {
         "schema": SCHEMA,
         "image": image,
@@ -54,7 +55,7 @@ def assemble_experiment(
     return experiment, models
 
 
-def stage_mcp(document: dict[str, Any], dest: Path) -> dict[str, Any]:
+def stage_mcp(document: dict[str, Any], dest: Path, *, legacy: bool = False) -> dict[str, Any]:
     """Copy pinned server scripts into dest and rewrite args to the container mount."""
     dest.mkdir(parents=True, exist_ok=True)
     servers = []
@@ -103,7 +104,7 @@ def stage_mcp(document: dict[str, Any], dest: Path) -> dict[str, Any]:
             item["args"] = [f"/run/vulnharness/mcp/{target_name}"]
             item["command"] = item.get("command") or "python3"
         servers.append(item)
-    return pin_mcp({"servers": servers})
+    return pin_mcp({"servers": servers}, legacy=legacy)
 
 
 def staged_mcp_matches(directory: Path, pinned: dict[str, Any]) -> bool:
@@ -158,9 +159,10 @@ def v2_files(
     prompt: str,
     skills: str,
     mcp: dict[str, Any],
+    schema: str = SCHEMA,
 ) -> tuple[dict[str, str], str]:
     files = condition_bodies_v2(
-        image=image, models=models, prompt=prompt, skills=skills, mcp=mcp
+        image=image, models=models, prompt=prompt, skills=skills, mcp=mcp, schema=schema
     )
     return files, condition_id_v2(files)
 

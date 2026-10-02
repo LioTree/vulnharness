@@ -18,7 +18,8 @@ See [experiment input](experiment-file.md) for the user-authored JSON.
 `/opt/vulnharness/harness.json` declares the image ID, pinned version, ACP command,
 credential schema, skills location and trace locations. Official manifests use
 `contract: "v2"`: this is a wire-contract revision, not a product edition.
-`vulnharness.experiment/v2` identifies the six-file condition format. These values
+`vulnharness.experiment/v3` identifies the current six-file condition format;
+historical `/v2` records remain unchanged. These values
 remain stable so stored conditions and installed images still work.
 
 The adapter generates private native configuration; host-native behavior files

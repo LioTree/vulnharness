@@ -8,7 +8,8 @@ import re
 from pathlib import Path
 from typing import Any
 
-SCHEMA = "vulnharness.experiment/v2"
+LEGACY_SCHEMA = "vulnharness.experiment/v2"
+SCHEMA = "vulnharness.experiment/v3"
 HASH_LEN = 12
 V2_FILES = ("schema", "image", "models", "prompt.md", "skills", "mcp")
 # Harness-native system prompts and tool implementations are not independently
@@ -76,7 +77,7 @@ def models_document(main_id: str, main_effort: str, roles: dict[str, Any] | None
     return document
 
 
-def _mcp_server(raw: Any) -> dict[str, Any]:
+def _mcp_server(raw: Any, *, legacy: bool = False) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ExperimentError("MCP server must be an object")
     name = str(raw.get("name") or "")
@@ -149,7 +150,8 @@ def _mcp_server(raw: Any) -> dict[str, Any]:
             if not isinstance(raw["prepared_sha256"], str) or not re.fullmatch(r"[0-9a-f]{64}", raw["prepared_sha256"]):
                 raise ExperimentError("MCP prepared tree needs a SHA-256 digest")
             pinned["prepared_sha256"] = raw["prepared_sha256"]
-        pinned["content_sha256"] = hashlib.sha256(canonical_json({"source": source, "lock": lock}).encode()).hexdigest()
+        if legacy:
+            pinned["content_sha256"] = hashlib.sha256(canonical_json({"source": source, "lock": lock}).encode()).hexdigest()
         return pinned
     if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
         raise ExperimentError(
@@ -163,8 +165,8 @@ def _mcp_server(raw: Any) -> dict[str, Any]:
     return pinned
 
 
-def mcp_document(servers: list[Any] | None) -> dict[str, Any]:
-    pinned = [_mcp_server(item) for item in (servers or [])]
+def mcp_document(servers: list[Any] | None, *, legacy: bool = False) -> dict[str, Any]:
+    pinned = [_mcp_server(item, legacy=legacy) for item in (servers or [])]
     names = [item["name"] for item in pinned]
     if len(names) != len(set(names)):
         raise ExperimentError("MCP server names must be unique")
@@ -187,6 +189,7 @@ def condition_bodies_v2(
     prompt: str,
     skills: str,
     mcp: dict[str, Any],
+    schema: str = SCHEMA,
 ) -> dict[str, str]:
     if not image or image != image.strip() or "\n" in image:
         raise ExperimentError("image must be a single-line tag")
@@ -197,12 +200,12 @@ def condition_bodies_v2(
             "harness task templates are not expanded; put the literal prompt in prompt.md"
         )
     return {
-        "schema": SCHEMA + "\n",
+        "schema": schema + "\n",
         "image": image + "\n",
         "models": canonical_json(models),
         "prompt.md": prompt_body,
         "skills": skills_body,
-        "mcp": canonical_json(mcp),
+        "mcp": canonical_json(mcp_condition(mcp) if schema == SCHEMA else mcp),
     }
 
 
@@ -251,7 +254,7 @@ def read_condition_v2(directory: Path) -> dict[str, str]:
 
 def is_v2_condition(directory: Path) -> bool:
     schema = directory / "schema"
-    return schema.is_file() and schema.read_text(encoding="utf-8").startswith(SCHEMA)
+    return schema.is_file() and schema.read_text(encoding="utf-8").strip() in {SCHEMA, LEGACY_SCHEMA}
 
 
 def load_providers(path: Path) -> dict[str, Any]:
@@ -281,6 +284,19 @@ def parse_role(spec: str) -> tuple[str, dict[str, Any]]:
     return name, {"id": model, "effort": effort, "required": True}
 
 
-def pin_mcp(document: dict[str, Any]) -> dict[str, Any]:
+def pin_mcp(document: dict[str, Any], *, legacy: bool = False) -> dict[str, Any]:
     """Hash MCP server bytes already present. Host paths are not part of the pin."""
-    return mcp_document(document.get("servers") or [])
+    return mcp_document(document.get("servers") or [], legacy=legacy)
+
+
+def mcp_condition(document: dict[str, Any]) -> dict[str, Any]:
+    """Declared MCP identity only; installation receipts stay on the run."""
+    servers = []
+    for raw in document.get("servers") or []:
+        if "source" not in raw:
+            raise ExperimentError("new MCP conditions require an npm or Git source; local scripts are historical only")
+        item = dict(raw)
+        for key in ("content_sha256", "prepared_sha256", "_prepared_dir", "content_path"):
+            item.pop(key, None)
+        servers.append(item)
+    return {"servers": servers}

@@ -3,12 +3,11 @@
 `vulnharness up --experiment-file FILE` is the user-editable entry point for the
 experiment inputs with defined, cross-image semantics. It accepts strict
 UTF-8 JSON with schema `vulnharness.experiment-file/v1`. JSON is intentional:
-it matches the machine records and condition files, has no YAML aliases or
-implicit scalar conversions, and makes an exact source-file digest
-unambiguous.
+it matches the machine records and condition files and has no YAML aliases or
+implicit scalar conversions.
 
 The input schema is **not** a new condition schema. It compiles into the
-existing `vulnharness.experiment/v2` six-file condition (`schema`, `image`,
+`vulnharness.experiment/v3` six-file condition (`schema`, `image`,
 `models`, `prompt.md`, `skills`, `mcp`). Those files and their current exact-byte
 hashing remain authoritative. The input JSON itself, provider endpoints, source
 paths, credentials, runtime, and image digest are not added to the condition
@@ -17,8 +16,8 @@ hash.
 ## Example
 
 See [`examples/experiment.json`](examples/experiment.json) and
-its sibling prompt. The example uses the fixed local MCP probe already shipped
-with core; replace its `skills` list with the repositories or local checkouts
+its sibling prompt. The example uses a fixed npm filesystem MCP;
+replace its `skills` list with the repositories or local checkouts
 for your experiment. Keep the input file and prompt outside the source target
 directory so the harness cannot read them through `/workspace/target`.
 
@@ -50,9 +49,11 @@ file owns the condition inputs below.
 - `skills`: Git URLs or local checkout paths. Relative paths resolve against
   the JSON file's directory. This list is the only skill input in file mode;
   `config.json.skills` is not implicitly merged.
-- `mcp.servers`: stdio only. A historical server is a command plus
-  `content_sha256` (and optional `content_path`, whose bytes must match). A
-  packaged server is a `source` instead: npm needs `registry`, `package`, an
+- `skills` must resolve to clean Git checkouts with an origin and full commit.
+  Untracked/ignored content inside a mounted skill is rejected; commit changes
+  before running. Local `file://` repositories work, but are not publicly retrievable.
+- `mcp.servers`: stdio only, with an npm or Git `source`:
+  npm needs `registry`, `package`, an
   exact `version`, and `bin`; Git needs `url`, a full `commit`, and `entry`.
   The host installs that source in the selected image before the run and
   freezes the resulting `package-lock` (`resolved` URL plus `integrity`) into
@@ -74,7 +75,8 @@ resolved from the input file, not the process working directory. `~` is
 expanded; environment variables are not. Runs do not copy the raw input
 and do not create `project.json`. They freeze one effective
 `engine/<run>/experiment.json` (factors, first prompt, skill sources and pins,
-and the run environment). The input path and SHA-256 are provenance only.
+and the run environment). Only the input path/schema are recorded; no redundant
+input-file hash is stored.
 `experiment-public.json` is that same effective config without credential
 material. Credentials are never accepted in this file.
 
@@ -111,6 +113,14 @@ only OAuth refresher, including when more than one gateway is involved, and
 give containers only the gateway API key.
 
 ## MCP sources
+
+New conditions contain only source, lock, launch parameters and declared tool
+schemas. Prepared-directory digests live in the run snapshot/provenance and
+cache receipts, not in the MCP factor. Different images can produce different
+installation trees without changing the declared MCP identity. Each run still
+verifies its own prepared tree. Historical `/v2` conditions and local-script
+pins remain readable and are never rewritten. New runs reject `content_path`;
+even a one-file server must use an npm package or a committed Git repository.
 
 Preparation runs in the selected image's Node before any model call. The saved
 source and lock are enough to rebuild the server; a local cache is only an

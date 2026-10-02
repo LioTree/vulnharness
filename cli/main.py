@@ -17,7 +17,7 @@ from pathlib import Path
 
 from cli.credentials import stage_run_credentials, sync_staged_writeback, stage_auth
 from cli.condition import skill_records
-from cli.experiment import read_condition_v2, write_condition_v2
+from cli.experiment import SCHEMA, LEGACY_SCHEMA, mcp_condition, read_condition_v2, write_condition_v2
 from cli.experiment_file import FILE_SCHEMA, ExperimentFile, load_experiment_file
 from cli.launch import (
     assemble_experiment,
@@ -417,6 +417,7 @@ def launch_experiment(
     if manifest.acp is None:
         raise SystemExit(f"error: {image} has no ACP command")
     lock_snapshot = _lock_snapshot(home, tid, args, prev)
+    schema = LEGACY_SCHEMA if not getattr(args, "fresh", False) and lock_snapshot.get("schema") == LEGACY_SCHEMA else SCHEMA
     if experiment_file is not None:
         model = experiment_file.models["main"]["id"]
         effort = experiment_file.models["main"]["effort"]
@@ -447,7 +448,15 @@ def launch_experiment(
     if effort and not manifest.effort:
         raise SystemExit(f"error: harness {harness} does not accept --effort")
     mcp_input = reuse_saved_locks(mcp_input, lock_snapshot)
-    mcp_input = prepare_sources(mcp_input, home.root / "cache" / "mcp", image)
+    digest = image_digest(image)
+    if schema == SCHEMA:
+        mcp_condition(mcp_input)  # Reject unversioned sources before preparation.
+        prior_record = (run_by_id(home, tid, args.run_id) if not getattr(args, "fresh", False) and getattr(args, "run_id", None) else prev) or {}
+        prior_provenance = _read_json_object(Path(prior_record.get("run_dir", "/nonexistent")) / "provenance.json")
+        if lock_snapshot.get("image") != image or (prior_provenance.get("image") or {}).get("id") != digest:
+            for server in mcp_input.get("servers", []):
+                server.pop("prepared_sha256", None)
+    mcp_input = prepare_sources(mcp_input, home.root / "cache" / "mcp", image, image_id=digest if schema == SCHEMA else None)
     experiment, models = assemble_experiment(
         image=image,
         model=model,
@@ -455,6 +464,7 @@ def launch_experiment(
         roles=roles,
         mcp=mcp_input,
         providers=providers,
+        legacy=schema == LEGACY_SCHEMA,
     )
     if not manifest.auth_schema:
         require_secrets(home, manifest.id, manifest.requires)
@@ -464,16 +474,19 @@ def launch_experiment(
         else {"skills": frozen.get("skills") or []}
     )
     checkouts = home.ensure_skill_checkouts(skill_config)
-    skill_text, skill_digest = skill_records(checkouts)
+    skill_text, skill_digest = skill_records(checkouts, strict=schema == SCHEMA)
     fetch = getattr(args, "fetch", None)
     # Stage once to hash script bytes. The container mount is copied under the run engine after the ref exists.
     with tempfile.TemporaryDirectory() as tmp_mcp:
-        pinned = stage_mcp(mcp_input, Path(tmp_mcp)) if mcp_input.get("servers") else {"servers": []}
+        pinned = stage_mcp(mcp_input, Path(tmp_mcp), legacy=schema == LEGACY_SCHEMA) if mcp_input.get("servers") else {"servers": []}
     experiment["mcp"] = pinned
+    experiment["schema"] = schema
+    if schema == SCHEMA:
+        for server in pinned.get("servers", []):
+            server.pop("content_sha256", None)
     files, cond = v2_files(
-        image=image, models=models, prompt=prompt, skills=skill_text, mcp=pinned
+        image=image, models=models, prompt=prompt, skills=skill_text, mcp=pinned, schema=schema
     )
-    digest = image_digest(image)
     ref = resolve_up_ref(home, args, condition=cond)
     extras = mounts_from_config(home, cfg) + [parse_mount(spec) for spec in (args.mount or [])]
     snapshot = ref.engine_dir / "experiment.json"
@@ -574,7 +587,10 @@ def launch_experiment(
                     "error: existing staged MCP directory differs from the pin; "
                     "preserve it and use --new for a separate run"
                 )
-            staged = stage_mcp(mcp_input, mcp_dir)
+            staged = stage_mcp(mcp_input, mcp_dir, legacy=schema == LEGACY_SCHEMA)
+            if schema == SCHEMA:
+                for server in staged.get("servers", []):
+                    server.pop("content_sha256", None)
             if staged != pinned:
                 raise SystemExit("error: staged MCP pin does not match the condition pin")
     if not has_file_snapshot:
@@ -597,13 +613,15 @@ def launch_experiment(
         fetch_used=bool(fetch),
         provider_transport=experiment.get("providers"),
         experiment_input=(
-            {"schema": FILE_SCHEMA, "sha256": experiment_file.sha256, "path": str(experiment_file.path)}
+            {"schema": FILE_SCHEMA, "path": str(experiment_file.path)}
             if experiment_file is not None
             else None
         ),
     )
     provenance["schema_version"] = 2
-    provenance["condition_schema"] = "vulnharness.experiment/v2"
+    provenance["condition_schema"] = schema
+    if schema == SCHEMA:
+        provenance["mcp_preparation"] = [{"name": item["name"], "prepared_sha256": item["prepared_sha256"]} for item in pinned.get("servers", [])]
     provenance["behavior"] = "image-native-not-a-condition-factor"
     provenance["models"] = models
     provenance["environment"] = effective["environment"]
@@ -652,18 +670,18 @@ def launch_experiment(
         condition=cond,
         prompt=prompt or None,
         experiment_input=(
-            {"schema": FILE_SCHEMA, "sha256": experiment_file.sha256}
+            {"schema": FILE_SCHEMA, "path": str(experiment_file.path)}
             if experiment_file is not None
             else None
         ),
     )
+    skill_metadata = [item for checkout in checkouts for item in discover_skills(checkout, kind="runtime", include_digest=schema != SCHEMA)]
+    if schema == SCHEMA:
+        for item in skill_metadata:
+            item.pop("digest", None)
     write_skills_lock(
         ref.run_dir / "skills.lock.json",
-        [
-            item
-            for checkout in checkouts
-            for item in discover_skills(checkout, kind="runtime")
-        ],
+        skill_metadata,
     )
     print(f"[ok] condition {cond}", file=sys.stderr)
     print(f"[ok] project {ref.project}", file=sys.stderr)

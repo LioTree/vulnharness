@@ -147,8 +147,8 @@ class ExperimentFileCliTest(unittest.TestCase):
                 self.assertTrue(first_provenance["fetch_used"])
                 self.assertEqual(first_provenance["provider_transport"]["grok-oauth"]["base_url"], "http://grok-oauth:8317/v1")
                 self.assertEqual(
-                    first_provenance["experiment_input"]["sha256"],
-                    hashlib.sha256(config.read_bytes()).hexdigest(),
+                    first_provenance["experiment_input"]["path"],
+                    str(config.resolve()),
                 )
                 self.assertNotIn("secret", json.dumps(first_provenance).lower())
                 task_dir = run_dir.parent.parent

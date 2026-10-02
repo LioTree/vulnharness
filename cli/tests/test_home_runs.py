@@ -365,6 +365,8 @@ class HomeRunsTest(unittest.TestCase):
             skill = Path(tmp) / "skills" / "demo"
             skill.mkdir(parents=True)
             (skill / "SKILL.md").write_text("# demo\n")
+            from cli.tests.git_fixture import commit_skill
+            commit_skill(skill.parent)
             write_profile(home_root)
             (home_root / "config.json").write_text(
                 json.dumps(

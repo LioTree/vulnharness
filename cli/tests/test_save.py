@@ -115,6 +115,8 @@ class SaveAndFetchTest(unittest.TestCase):
             skills = root / "skills" / "demo"
             skills.mkdir(parents=True)
             (skills / "SKILL.md").write_text("# demo\n", encoding="utf-8")
+            from cli.tests.git_fixture import commit_skill
+            commit_skill(skills.parent)
             (home / "config.json").write_text(
                 json.dumps(
                     {

@@ -62,7 +62,7 @@ def _git(cwd: Path, *args: str) -> str | None:
     return proc.stdout.strip()
 
 
-def skill_records(roots: Path | list[Path]) -> tuple[str, str]:
+def skill_records(roots: Path | list[Path], *, strict: bool = False) -> tuple[str, str]:
     """Return (skills file text, skills.digest text). Digest is empty when every skill is a clean commit."""
     if isinstance(roots, Path):
         roots = [roots]
@@ -70,8 +70,18 @@ def skill_records(roots: Path | list[Path]) -> tuple[str, str]:
     dirty: list[str] = []
     for root in roots:
         if not root.is_dir():
+            if strict:
+                raise ValueError(f"Skills checkout does not exist: {root}")
             continue
-        for meta in discover_skills(root, kind="runtime"):
+        if strict:
+            if (not _git(root, "rev-parse", "HEAD") or not _git(root, "remote", "get-url", "origin")
+                    or _git(root, "status", "--porcelain", "--", str(root))
+                    or _git(root, "ls-files", "--others", "--ignored", "--exclude-standard", "--", str(root))):
+                raise ValueError(f"Skills require a clean Git checkout with an origin and no ignored files: {root}")
+            for path in root.rglob("*"):
+                if ".git" not in path.relative_to(root).parts and path.is_symlink() and not path.resolve().is_relative_to(root.resolve()):
+                    raise ValueError(f"Skills symlink escapes the versioned checkout: {path}")
+        for meta in discover_skills(root, kind="runtime", include_digest=not strict):
             skill_dir = root / str(meta["path"])
             top = _git(skill_dir, "rev-parse", "--show-toplevel")
             remote = _git(skill_dir, "remote", "get-url", "origin") if top else None
@@ -84,6 +94,10 @@ def skill_records(roots: Path | list[Path]) -> tuple[str, str]:
             lines.append(line)
             porcelain = _git(skill_dir, "status", "--porcelain", "--", str(skill_dir)) if top else None
             unclean = bool(porcelain) or not commit
+            if strict and (unclean or not remote):
+                raise ValueError(f"Skills require a clean Git checkout with an origin: {skill_dir}")
+            if strict and (_git(skill_dir, "ls-files", "--others", "--ignored", "--exclude-standard", "--", str(skill_dir))):
+                raise ValueError(f"Skills contain ignored files not fixed by Git: {skill_dir}")
             if unclean:
                 dirty.append(f"{line} {meta.get('digest') or dir_digest(skill_dir)}")
     lines.sort()
