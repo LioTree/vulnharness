@@ -78,6 +78,25 @@ def commit_followup_ledger(
 
 
 def assert_followup_archive_consistent(run_dir: Path) -> None:
+    native_path = run_dir / 'trajectory' / 'native-status.json'
+    if native_path.is_file():
+        state = json.loads(native_path.read_text())
+        if state.get('phase') not in IDLE_PHASES:
+            raise FollowUpError('native run has no finished turn or is busy; refusing to save')
+        turns_path = run_dir / 'trajectory' / 'native-turns.jsonl'
+        if not turns_path.is_file():
+            raise FollowUpError('native completed-turn evidence is missing')
+        turns = [json.loads(line) for line in turns_path.read_text().splitlines() if line.strip()]
+        if len(turns) != state.get('completed_turns') or not turns:
+            raise FollowUpError('native status and completed-turn evidence disagree')
+        ledger_path = run_dir / 'trajectory' / LEDGER
+        rows = [json.loads(line) for line in ledger_path.read_text().splitlines() if line.strip()] if ledger_path.is_file() else []
+        expected = [row for index, row in enumerate(turns, 1) if row.get('prompt_index', index) > 1]
+        if rows != expected:
+            raise FollowUpError('native follow-up ledger does not match completed native turns')
+        if any(row.get('sessionId') != state.get('sessionId') or not row.get('stopReason') for row in turns):
+            raise FollowUpError('native completed turns changed session or lack stop reason')
+        return
     status_path = run_dir / "acp-status.json"
     if status_path.is_file():
         status = json.loads(status_path.read_text(encoding="utf-8"))

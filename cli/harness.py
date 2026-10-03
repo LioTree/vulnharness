@@ -45,6 +45,13 @@ class AcpSpec:
 
 
 @dataclass(frozen=True)
+class NativeSpec:
+    command: tuple[str, ...]
+    attach: tuple[str, ...]
+    attach_write: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class HarnessManifest:
     id: str
     files: tuple[HarnessFile, ...]
@@ -57,10 +64,11 @@ class HarnessManifest:
     acp: AcpSpec | None = None
     auth_schema: str = ""
     mcp_recording: str = ""
+    native: NativeSpec | None = None
 
     @property
     def requires(self) -> tuple[str, ...]:
-        if self.contract == "v2":
+        if self.contract in {"v2", "v3"}:
             return tuple(item.name for item in self.credentials)
         return tuple(item.name for item in self.files)
 
@@ -142,8 +150,8 @@ def parse_manifest(data: Any) -> HarnessManifest:
     if not isinstance(effort, bool):
         raise ValueError("harness.json effort must be a boolean")
     contract = str(data.get("contract") or "v1")
-    if contract not in {"v1", "v2"}:
-        raise ValueError(f"harness.json contract must be v1 or v2: {contract!r}")
+    if contract not in {"v1", "v2", "v3"}:
+        raise ValueError(f"unsupported harness contract: {contract!r}")
     credentials: list[CredentialSpec] = []
     auth_schema = str(data.get("auth_schema") or "")
     if auth_schema not in {"", "vulnharness.auth/v1"}:
@@ -173,12 +181,24 @@ def parse_manifest(data: Any) -> HarnessManifest:
         if not command or any(not part or any(ord(char) < 32 for char in part) for part in command):
             raise ValueError("harness.json acp.command is empty or unsafe")
         acp = AcpSpec(command=command)
-    if contract == "v2":
+    native = None
+    if contract == "v3":
+        value = data.get("native")
+        if not isinstance(value, dict) or acp is not None:
+            raise ValueError("native contract requires native commands, without ACP")
+        commands = []
+        for key in ("command", "attach", "attach_write"):
+            command = value.get(key)
+            if not isinstance(command, list) or not command or any(not isinstance(part, str) or not part or any(ord(c) < 32 for c in part) for part in command):
+                raise ValueError(f"unsafe or missing native.{key}")
+            commands.append(tuple(command))
+        native = NativeSpec(*commands)
+    if contract in {"v2", "v3"}:
         if files:
             raise ValueError("v2 harness.json must not mount host behavior files")
         if not credentials:
             raise ValueError("v2 harness.json needs credentials")
-        if acp is None:
+        if contract == "v2" and acp is None:
             raise ValueError("v2 harness.json needs an acp command")
     return HarnessManifest(
         id=harness_id,
@@ -192,6 +212,7 @@ def parse_manifest(data: Any) -> HarnessManifest:
         acp=acp,
         auth_schema=auth_schema,
         mcp_recording=mcp_recording,
+        native=native,
     )
 
 

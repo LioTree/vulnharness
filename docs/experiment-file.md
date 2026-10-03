@@ -30,7 +30,7 @@ vulnharness up \
 
 The `image` must be an installed image listed in
 `~/.vulnharness/config.json` under `harnesses[<harness.json id>]` (for example,
-`harnesses.codex`, currently `vulnharness-codex:0.145.0-acp1.1.9-r2`).
+`harnesses.codex`, for example `vulnharness-codex:0.145.0-native3`).
 Machine config is only the local default: image allowlisting, runtime, extra
 hosts, and mounts. It is not a second copy of the experiment. The experiment
 file owns the condition inputs below.
@@ -145,6 +145,8 @@ The `models.roles.subagent` entry independently pins only the required child
 model and effort, not the child's behavior. No separate agent-definition factor
 is planned for this contract.
 
-The Codex child route remains distinct from child execution success: the
-known external `/v1/responses` rejection of encrypted Codex child content is a
-gateway limitation, not evidence that a child task completed.
+Configuration receipts prove routing intent, not child execution. Verify actual
+parent and child traces and completed tool results; a parent reply or an idle
+screen alone does not establish child completion. Native TUI attachment is
+read-only by default. Human follow-up is serial: wait until the preceding turn
+finishes before submitting another prompt.

@@ -319,39 +319,11 @@ def image_digest(image: str) -> str:
 REAL_PROMPT_PHASES = frozenset({"prompt-started", "resumed", "prompt-finished"})
 
 
-def load_acp_status(path: Path) -> dict:
-    if not path.is_file():
-        return {}
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return {}
-    return data if isinstance(data, dict) else {}
-
-
 def prompt_already_running(running: bool, status: dict, *, verify_only: bool, fresh: bool) -> bool:
     """A verify-only status is not a started prompt and must not block the next up."""
     if not running or fresh or verify_only:
         return False
     return status.get("phase") in REAL_PROMPT_PHASES
-
-
-def _wait_acp(
-    status_path: Path,
-    *,
-    token: str,
-    accept: set[str],
-    timeout: int = 180,
-) -> dict:
-    import time
-
-    deadline = time.time() + timeout
-    while time.time() < deadline:
-        data = load_acp_status(status_path)
-        if data.get("token") == token and data.get("phase") in accept:
-            return data
-        time.sleep(0.05)
-    raise SystemExit(f"error: ACP verification did not finish; see {status_path}")
 
 
 def check_experiment_file_snapshot(ref: RunRef, source: ExperimentFile) -> bool:
@@ -414,8 +386,8 @@ def launch_experiment(
     prev: dict,
     experiment_file: ExperimentFile | None = None,
 ) -> int:
-    if manifest.acp is None:
-        raise SystemExit(f"error: {image} has no ACP command")
+    if manifest.native is None:
+        raise SystemExit(f"error: {image} has no native TUI command")
     lock_snapshot = _lock_snapshot(home, tid, args, prev)
     schema = LEGACY_SCHEMA if not getattr(args, "fresh", False) and lock_snapshot.get("schema") == LEGACY_SCHEMA else SCHEMA
     if experiment_file is not None:
@@ -547,7 +519,8 @@ def launch_experiment(
                     "to retain the original run provenance"
                 )
     running = run_container_names(ref)
-    existing_status = load_acp_status(ref.run_dir / "acp-status.json")
+    from cli.native import status as native_status, wait_ready, send as native_send
+    existing_status = native_status(ref.run_dir)
     if prompt_already_running(
         bool(running),
         existing_status,
@@ -689,98 +662,30 @@ def launch_experiment(
     if args.no_start:
         return 0
     compose_run(ref, "up", "-d")
-    import time
-
-    ready_ok = False
-    for _ in range(90):
-        ready = subprocess.run(
-            ["docker", "exec", ref.project, "test", "-f", "/var/lib/vulnharness/trajectory/.vulnharness-v2-ready"],
-            capture_output=True,
-            text=True,
-        )
-        if ready.returncode == 0:
-            ready_ok = True
-            break
-        time.sleep(1)
-    if not ready_ok:
-        logs = subprocess.run(
-            ["docker", "logs", "--tail", "80", ref.project],
-            capture_output=True,
-            text=True,
-        )
-        detail = (logs.stdout or logs.stderr or "").strip()
-        raise SystemExit(f"error: {ref.project} did not become ACP-ready\n{detail}")
-    import secrets
-
-    verify_only = bool(getattr(args, "verify_only", False))
-    status_path = ref.run_dir / "acp-status.json"
-    real_session = (ref.run_dir / "acp-session.json").is_file()
-    wait_path = status_path
-    if verify_only and (real_session or existing_status.get("phase") in REAL_PROMPT_PHASES):
-        wait_path = ref.run_dir / "acp-verify.json"
-    token = secrets.token_hex(16)
-    log_path = ref.run_dir / "acp-driver.log"
-    driver = [
-        sys.executable,
-        "-m",
-        "cli.acp_driver",
-        "--container",
-        ref.project,
-        "--experiment",
-        str(ref.engine_dir / "experiment.json"),
-        "--run-dir",
-        str(ref.run_dir),
-        "--prompt",
-        str(ref.engine_dir / "prompt.md"),
-        "--mcp-log",
-        str(ref.run_dir / "trajectory" / "mcp-probe.jsonl"),
-        "--command-json",
-        json.dumps(list(manifest.acp.command)),
-        "--status-token",
-        token,
-    ]
-    if wait_path != status_path:
-        driver.extend(["--status-file", str(wait_path)])
-    if real_session and not args.fresh and not verify_only:
-        driver.append("--resume")
-    if verify_only:
-        driver.append("--verify-only")
-    log_handle = log_path.open("a", encoding="utf-8")
-    subprocess.Popen(
-        driver,
-        cwd=Path(__file__).resolve().parent.parent,
-        stdout=log_handle,
-        stderr=log_handle,
-        start_new_session=True,
-    )
-    accept = {"verified", "error"} if verify_only else {"prompt-started", "resumed", "error"}
-    status = _wait_acp(wait_path, token=token, accept=accept)
-    if status.get("phase") == "error" or not status.get("verified"):
-        raise SystemExit(f"error: ACP verification failed: {status.get('error')}")
+    status = wait_ready(ref, previous_token=existing_status.get('token') if not running else None)
+    if not getattr(args, 'verify_only', False) and not status.get('has_user_prompt') and status.get('phase') == 'ready':
+        status = native_send(ref, manifest, prompt)
     print(
-        f"[ok] ACP verified model={status.get('model')} effort={status.get('effort')} "
-        f"mcp={status.get('mcp_tools')}",
+        f"[ok] native TUI {status.get('phase')} model={status.get('model')} effort={status.get('effort')} "
+        f"model_evidence={status.get('model_evidence')} mcp_verified={status.get('mcp_verified')}",
         file=sys.stderr,
     )
     return 0
 
 
 def cmd_follow_up(args: argparse.Namespace) -> int:
-    import secrets
-
     from cli.followup import (
         FollowUpError,
         acquire_follow_up_lock,
-        commit_followup_ledger,
         follow_up_ready,
         release_follow_up_lock,
     )
-
+    from cli.native import status as native_status, send as native_send, wait_ready
     home = home_from_args(args)
     ref = resolve_existing_ref(home, args)
-    session_path = ref.run_dir / "acp-session.json"
+    session_path = ref.run_dir / "trajectory" / "native-session.json"
     if not session_path.is_file():
-        raise SystemExit("error: this run has no ACP session to continue")
+        raise SystemExit("error: this run has no native session to continue")
     text_path = Path(args.text_file).expanduser().resolve()
     text = text_path.read_text(encoding="utf-8")
     if not text.strip():
@@ -791,110 +696,27 @@ def cmd_follow_up(args: argparse.Namespace) -> int:
     lock = None
     try:
         lock = acquire_follow_up_lock(ref.run_dir)
-        status_path = ref.run_dir / "acp-status.json"
-        if not status_path.is_file():
-            raise FollowUpError("follow-up requires a finished prompt status")
-        follow_up_ready(json.loads(status_path.read_text(encoding="utf-8")))
+        follow_up_ready(native_status(ref.run_dir))
         saved_session = str(json.loads(session_path.read_text(encoding="utf-8")).get("sessionId") or "")
         if not saved_session:
-            raise FollowUpError("saved ACP session has no sessionId; refusing to send")
-        _launch_follow_up(args, ref, text_path, saved_session, secrets.token_hex(16))
-        status = json.loads(status_path.read_text(encoding="utf-8"))
-        commit_followup_ledger(ref.run_dir, text=text, session_id=saved_session, status=status)
+            raise FollowUpError("saved native session has no sessionId; refusing to send")
+        record = run_by_id(home, ref.target_id, ref.run_id) or {}
+        manifest = read_manifest(record['image'])
+        if manifest.native is None:
+            raise FollowUpError('follow-up requires a native TUI image')
+        if not run_container_names(ref):
+            previous_token = native_status(ref.run_dir).get('token')
+            compose_run(ref, 'up', '-d')
+            wait_ready(ref, previous_token=previous_token)
+        status = native_send(ref, manifest, text, followup=True)
+        if status.get('sessionId') != saved_session:
+            raise FollowUpError('follow-up finished on another session')
     except FollowUpError as exc:
         raise SystemExit(f"error: {exc}") from exc
     finally:
         release_follow_up_lock(lock)
     print(f"[ok] follow-up finished {ref.run_dir}", file=sys.stderr)
     return 0
-
-
-def _launch_follow_up(
-    args: argparse.Namespace,
-    ref,
-    text_path: Path,
-    saved_session: str,
-    token: str,
-) -> None:
-    provenance = json.loads((ref.run_dir / "provenance.json").read_text(encoding="utf-8"))
-    recorded = provenance.get("image")
-    image = recorded.get("tag") if isinstance(recorded, dict) else str(recorded or "")
-    if not image:
-        raise SystemExit("error: run provenance has no image")
-    manifest = read_manifest(image)
-    if manifest.contract != "v2" or manifest.acp is None:
-        raise SystemExit("error: follow-up requires an ACP harness")
-    if not run_container_names(ref):
-        ready_marker = ref.run_dir / "trajectory" / ".vulnharness-v2-ready"
-        if ready_marker.exists():
-            ready_marker.unlink()
-        compose_run(ref, "up", "-d")
-    ready_ok = False
-    for _ in range(90):
-        ready = subprocess.run(
-            ["docker", "exec", ref.project, "test", "-f", "/var/lib/vulnharness/trajectory/.vulnharness-v2-ready"],
-            capture_output=True,
-            text=True,
-        )
-        if ready.returncode == 0:
-            ready_ok = True
-            break
-        time.sleep(1)
-    if not ready_ok:
-        raise SystemExit(f"error: {ref.project} did not become ACP-ready")
-    _status_file = ref.run_dir / "acp-status.json"
-    _status_file.write_text(
-        json.dumps(
-            {
-                "schema": "vulnharness.acp-status/v2",
-                "phase": "follow-up-started",
-                "sessionId": saved_session,
-                "token": token,
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
-    log_handle = (ref.run_dir / "acp-driver.log").open("a", encoding="utf-8")
-    subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "cli.acp_driver",
-            "--container",
-            ref.project,
-            "--experiment",
-            str(ref.engine_dir / "experiment.json"),
-            "--run-dir",
-            str(ref.run_dir),
-            "--prompt",
-            str(ref.engine_dir / "prompt.md"),
-            "--mcp-log",
-            str(ref.run_dir / "trajectory" / "mcp-probe.jsonl"),
-            "--command-json",
-            json.dumps(list(manifest.acp.command)),
-            "--status-token",
-            token,
-            "--resume",
-            "--follow-up",
-            str(text_path),
-        ],
-        cwd=Path(__file__).resolve().parent.parent,
-        stdout=log_handle,
-        stderr=log_handle,
-        start_new_session=True,
-    )
-    status = _wait_acp(
-        ref.run_dir / "acp-status.json",
-        token=token,
-        accept={"follow-up-finished", "error"},
-        timeout=7200,
-    )
-    if status.get("phase") != "follow-up-finished" or not status.get("stopReason"):
-        raise SystemExit(f"error: follow-up failed: {status.get('error')}")
-    if status.get("sessionId") != saved_session:
-        raise SystemExit("error: follow-up finished against a different session")
 
 
 def reject_experiment_file_overrides(args: argparse.Namespace) -> None:
@@ -973,8 +795,8 @@ def cmd_up(args: argparse.Namespace) -> int:
         )
         image = configured_harnesses[harness]
         manifest = read_manifest(image)
-    if manifest.contract != "v2" or manifest.acp is None:
-        raise SystemExit("error: retired non-ACP harness image; configure a current ACP image")
+    if manifest.contract != "v3" or manifest.native is None:
+        raise SystemExit("error: retired harness image; configure a native TUI image")
     if experiment_file is not None:
         cfg = {**cfg, **experiment_file.environment}
     frozen = cfg
@@ -1041,7 +863,13 @@ def cmd_exec(args: argparse.Namespace) -> int:
     running = run_container_names(ref)
     if not running:
         raise SystemExit(f"error: no running containers for {ref.project} (vulnharness up first)")
-    command = [c for c in (args.command or []) if c != "--"] or list(DEFAULT_EXEC)
+    command = [c for c in (args.command or []) if c != "--"]
+    if not command:
+        record = run_by_id(home, ref.target_id, ref.run_id) or {}
+        manifest = read_manifest(record['image'])
+        if manifest.native is None:
+            raise SystemExit('error: this historical run has no native TUI to attach')
+        command = list(manifest.native.attach_write if getattr(args, 'write', False) else manifest.native.attach)
     flags = exec_tty_flags(no_tty=args.no_tty)
     proc = compose_run(ref, "exec", *flags, args.service, *command, check=False)
     return proc.returncode
@@ -1220,7 +1048,7 @@ def build_parser() -> argparse.ArgumentParser:
     up.add_argument(
         "--verify-only",
         action="store_true",
-        help="verify ACP model, effort, and MCP, then stop before the first prompt",
+        help="prepare native configuration, TUI and MCP without sending the first prompt",
     )
     up.add_argument(
         "--no-start",
@@ -1243,11 +1071,12 @@ def build_parser() -> argparse.ArgumentParser:
     save.add_argument("--run-id", dest="run_id", default=None)
     save.set_defaults(func=cmd_save)
 
-    attach = sub.add_parser("attach", help="attach to this run (default: tmux attach -t vulnharness)")
+    attach = sub.add_parser("attach", help="view the existing original TUI in tmux (read-only by default)")
     add_common_opts(attach)
     attach.add_argument("--run-id", dest="run_id", default=None)
     attach.add_argument("--no-tty", action="store_true")
     attach.add_argument("--service", default=DEFAULT_SERVICE)
+    attach.add_argument("--write", action="store_true", help="allow terminal input for human follow-up")
     attach.add_argument("command", nargs=argparse.REMAINDER)
     attach.set_defaults(func=cmd_exec)
 

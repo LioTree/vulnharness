@@ -8,9 +8,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cli.compose_gen import write_compose
-from cli.harness import AcpSpec, CredentialSpec, HarnessFile, HarnessManifest
+from cli.harness import CredentialSpec, HarnessFile, HarnessManifest
 from cli.home import DEFAULT_PI_IMAGE, Home
-from cli.tests.current_cli import main
+from cli.tests.current_cli import main, NATIVE
 from cli.run_store import (
     display_name,
     iter_runs,
@@ -23,14 +23,11 @@ from cli.run_store import (
 
 PI_MANIFEST = HarnessManifest(
     id="pi",
-    files=(
-        HarnessFile("auth.json", "/root/.pi/agent/auth.json"),
-        HarnessFile("models.json", "/root/.pi/agent/models.json"),
-    ),
+    files=(),
     effort=True,
-    contract="v2",
+    contract="v3",
     credentials=(CredentialSpec("auth.json"),),
-    acp=AcpSpec(("python3",)),
+    native=NATIVE,
 )
 
 
@@ -92,8 +89,8 @@ class HomeRunsTest(unittest.TestCase):
             self.assertIn("{{hunt:logic}}", (ref.engine_dir / "prompt.md").read_text())
             self.assertNotIn("TASK=", text)
             self.assertNotIn("VULNHARNESS_PI_", text)
-            self.assertIn("target: /root/.pi/agent/models.json", text)
-            self.assertIn("target: /root/.pi/agent/auth.json", text)
+            self.assertNotIn("target: /root/.pi/agent/models.json", text)
+            self.assertNotIn("target: /root/.pi/agent/auth.json", text)
             self.assertNotIn("/workspace/wordpress", text)
             record_run(home, ref)
             again = resolve_run_ref(home, target=target, continue_last=True)

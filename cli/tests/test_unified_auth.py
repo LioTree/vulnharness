@@ -5,19 +5,11 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cli.credentials import AUTH_SCHEMA, CredentialError, migrate_auth, provider_secret, stage_auth, validate_auth
-from cli.adapters.compile import compile_for
 
 
 class UnifiedAuthTest(unittest.TestCase):
     def document(self):
         return {"schema": AUTH_SCHEMA, "providers": {"grok-oauth": {"type": "api_key", "key": "fixture-key"}}}
-
-    def test_all_compilers_use_same_input(self):
-        experiment = {"models": {"main": {"id": "grok-oauth/grok-4.6", "effort": "low"}, "roles": {}}, "providers": {"grok-oauth": {"base_url": "http://localhost/v1", "wire": "responses"}}, "mcp": {"servers": []}}
-        for harness in ("pi", "codex", "opencode"):
-            with self.subTest(harness=harness), patch("cli.adapters.codex_catalog.catalog_text", return_value='{"models": []}\n'):
-                compiled = compile_for(harness, experiment, self.document())
-                self.assertIn("fixture-key", json.dumps(compiled))
 
     def test_stage_only_requested_provider(self):
         with tempfile.TemporaryDirectory() as tmp:

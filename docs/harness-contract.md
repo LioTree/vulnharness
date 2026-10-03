@@ -1,26 +1,36 @@
 # Harness image contract
 
-The host launches one ACP session per run. Image adapters own native configuration,
+The host launches one original interactive TUI per run, inside tmux. Image adapters own native configuration,
 authentication conversion, skills discovery and subagent model routing.
 See [experiment input](experiment-file.md) for the user-authored JSON.
 
 | Feature | Pi 0.85.1 | Codex 0.145.0 | OpenCode 1.18.32 |
 |---|---|---|---|
-| ACP | Bridge over Pi RPC | Pinned codex-acp 1.1.9 | Native ACP |
-| Follow-up | Saved native session | Load saved thread/rollout | Load saved session |
-| MCP registration | ACP server list and native extension | ACP server list | ACP server list |
-| Main model/effort | Compile, then read back | Compile, then read back | Compile, then read back |
+| Runtime | Native Pi TUI | Native Codex TUI | Native OpenCode TUI |
+| Follow-up | Same TUI/session | Same TUI/thread | Same TUI/session |
+| MCP registration | Generated list and native extension | Generated native TOML | Generated native JSON |
+| Main model/effort | Config + native events | Config + native rollout | Config + native messages |
 | Required child route | Native model restriction | Native model catalog and default child model | Native agent configuration |
 | Credentials | Shared API-key document | Shared API-key document | Shared API-key document |
 
 ## Manifest and runtime
 
-`/opt/vulnharness/harness.json` declares the image ID, pinned version, ACP command,
+`/opt/vulnharness/harness.json` declares the image ID, pinned version, native commands,
 credential schema, skills location and trace locations. Official manifests use
-`contract: "v2"`: this is a wire-contract revision, not a product edition.
+`contract: "v3"`: this is a wire-contract revision, not a product edition.
 `vulnharness.experiment/v3` identifies the current six-file condition format;
 historical `/v2` records remain unchanged. These values
-remain stable so stored conditions and installed images still work.
+are not rewritten in stored records. Retired ACP manifests can be inspected for
+historical evidence, but cannot launch new or resumed runs.
+
+The `native` manifest declares `command`, `attach` and `attach_write` argument
+arrays. The command implements `send` and `follow-up`, accepting UTF-8 text on
+stdin; attachment connects the existing original TUI, read-only by default.
+Runtime state is `/var/lib/vulnharness/trajectory/native-status.json`, with a fresh
+startup token, native session ID, actual model-evidence level and lifecycle phase.
+`native-turns.jsonl` records completed human turns. Only successful later human
+prompts enter `human-followups.jsonl`; automatic agent notifications are not human
+follow-ups. Busy, failed or unverified runs cannot be saved as completed runs.
 
 The adapter generates private native configuration; host-native behavior files
 are not mounted. API keys are staged read-only for the declared providers using
@@ -32,22 +42,22 @@ MCP is a separate condition factor. The relay must observe real `initialize` and
 verification. Unsupported model routes or transports fail before the first prompt.
 
 Native system prompts, delegation instructions and scheduling belong to the image.
-ACP model read-back confirms the main configuration, not child execution. Actual
+Compilation proves configuration intent, not execution. Actual
 child model/effort requires native traces. Pi child effort may be only configured,
 not independently confirmed. A Codex child response rejected by the external gateway
 does not invalidate observed routing, nor prove successful child completion.
 
 ## Building
 
-Run `./build-images.sh`. Each `harnesses/<id>/Dockerfile` installs pinned upstream
+Build in the separate [vulnharness-images](https://github.com/LioTree/vulnharness-images)
+repository with `./build-images.sh`. Each `harnesses/<id>/Dockerfile` installs pinned upstream
 software on the base image; there is one launch script and no alternate legacy
 builder. Set `VULNHARNESS_PI_TAG`, `VULNHARNESS_CODEX_TAG` and
 `VULNHARNESS_OPENCODE_TAG` to unused tags for changed recipes. A recorded image tag
 must not be overwritten. Existing tags with historical suffixes stay unchanged;
 new tags do not need a product-generation suffix.
 
-Host launch supports only ACP images. Historical four-file conditions can still be
-read/exported for audit, but the retired non-ACP launch path is not available.
+Host launch supports native-TUI images. Historical four-file and ACP-backed conditions can still be
+read/exported for audit, but the retired ACP launch path is not available.
 Native session files, condition bytes, image identities and archive contents are
-never migrated in place. The readiness marker name in installed images is retained
-as a compatibility detail; users do not select a product generation.
+never migrated in place. Users do not select a product generation.

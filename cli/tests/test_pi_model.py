@@ -6,21 +6,18 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from cli.harness import AcpSpec, CredentialSpec, HarnessFile, HarnessManifest
+from cli.harness import CredentialSpec, HarnessFile, HarnessManifest
 from cli.home import Home
-from cli.tests.current_cli import main
+from cli.tests.current_cli import main, NATIVE
 from cli.run_store import target_id
 
 PI_MANIFEST = HarnessManifest(
     id="pi",
-    files=(
-        HarnessFile("auth.json", "/root/.pi/agent/auth.json"),
-        HarnessFile("models.json", "/root/.pi/agent/models.json"),
-    ),
+    files=(),
     effort=True,
-    contract="v2",
+    contract="v3",
     credentials=(CredentialSpec("auth.json"),),
-    acp=AcpSpec(("python3",)),
+    native=NATIVE,
 )
 
 
@@ -121,9 +118,9 @@ class ModelPassThroughTest(unittest.TestCase):
                 id="pi",
                 files=(HarnessFile("auth.json", "/root/.pi/agent/auth.json"),),
                 effort=False,
-                contract="v2",
+                contract="v3",
                 credentials=(CredentialSpec("auth.json"),),
-                acp=AcpSpec(("python3",)),
+                native=NATIVE,
             )
             with patch("cli.main.read_manifest", return_value=manifest):
                 with self.assertRaises(SystemExit) as cm:

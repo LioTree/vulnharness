@@ -3,6 +3,13 @@ import json
 from pathlib import Path
 
 from cli.main import main as run_cli
+from cli.harness import NativeSpec
+
+NATIVE = NativeSpec(
+    ('python3', '-m', 'runtime.native'),
+    ('tmux', '-L', 'vulnharness', 'attach', '-r', '-t', 'vulnharness'),
+    ('tmux', '-L', 'vulnharness', 'attach', '-t', 'vulnharness'),
+)
 
 
 def main(argv):

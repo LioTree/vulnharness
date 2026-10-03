@@ -8,16 +8,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from cli.harness import AcpSpec, CredentialSpec, HarnessFile, HarnessManifest
-from cli.tests.current_cli import main
+from cli.harness import CredentialSpec, HarnessFile, HarnessManifest
+from cli.tests.current_cli import main, NATIVE
 
 PI_MANIFEST = HarnessManifest(
     id="pi",
-    files=(HarnessFile("auth.json", "/root/.pi/agent/auth.json"),),
+    files=(),
     effort=True,
-    contract="v2",
+    contract="v3",
     credentials=(CredentialSpec("auth.json"),),
-    acp=AcpSpec(("python3",)),
+    native=NATIVE,
 )
 
 

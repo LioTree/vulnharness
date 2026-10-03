@@ -6,20 +6,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from cli.harness import AcpSpec, CredentialSpec, HarnessFile, HarnessManifest
+from cli.harness import CredentialSpec, HarnessFile, HarnessManifest
 from cli.main import has_compose_project_flag, is_grok_oauth_name
-from cli.tests.current_cli import main
+from cli.tests.current_cli import main, NATIVE
 
 PI_MANIFEST = HarnessManifest(
     id="pi",
-    files=(
-        HarnessFile("auth.json", "/root/.pi/agent/auth.json"),
-        HarnessFile("models.json", "/root/.pi/agent/models.json"),
-    ),
+    files=(),
     effort=True,
-    contract="v2",
+    contract="v3",
     credentials=(CredentialSpec("auth.json"),),
-    acp=AcpSpec(("python3",)),
+    native=NATIVE,
 )
 
 
@@ -45,7 +42,7 @@ class CliMainTest(unittest.TestCase):
             script.write_text(f"touch {root / 'fetch-ran'}\n")
             retired = HarnessManifest(id="pi", files=(), effort=True)
             with patch("cli.main.read_manifest", return_value=retired):
-                with self.assertRaisesRegex(SystemExit, "retired non-ACP"):
+                with self.assertRaisesRegex(SystemExit, "retired harness image"):
                     main(["up", "--home", str(root / "home"), "--target", str(target), "--fetch", str(script), "--no-start"])
             self.assertFalse((root / "fetch-ran").exists())
             self.assertFalse(list((root / "home" / "engine").glob("*/experiment.json")))
@@ -87,7 +84,7 @@ class CliMainTest(unittest.TestCase):
                 self.assertEqual(rc, 0)
             self.assertEqual(
                 calls[0],
-                ("exec", "-T", "vulnharness", "tmux", "attach", "-t", "vulnharness"),
+                ("exec", "-T", "vulnharness", *NATIVE.attach),
             )
             self.assertEqual(calls[1], ("exec", "-T", "vulnharness", "true"))
 

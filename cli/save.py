@@ -126,6 +126,10 @@ def save_catalog(
             source = ref.run_dir / extra
             if source.is_file():
                 shutil.copyfile(source, catalog_run / extra)
+        for extra in ('native-status.json', 'native-session.json', 'native-turns.jsonl', LEDGER):
+            source = ref.run_dir / 'trajectory' / extra
+            if source.is_file():
+                shutil.copyfile(source, catalog_run / extra)
         pack_tree(ref.run_dir / "trajectory", catalog_run / "trajectory.tar.gz")
         pack_tree(ref.run_dir / "artifacts", catalog_run / "artifacts.tar.gz")
         note = ensure_lfs_attributes(vuln_dir)

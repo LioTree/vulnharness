@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cli.experiment import condition_id_v2
-from cli.harness import AcpSpec, CredentialSpec, HarnessManifest
+from cli.harness import CredentialSpec, HarnessManifest
+from cli.tests.current_cli import NATIVE
 from cli.main import main, reject_experiment_file_overrides
 
 
@@ -17,9 +18,9 @@ V2_MANIFEST = HarnessManifest(
     files=(),
     effort=True,
     version="0.145.0",
-    contract="v2",
+    contract="v3",
     credentials=(CredentialSpec("auth.json"),),
-    acp=AcpSpec(("codex", "app-server")),
+    native=NATIVE,
     auth_schema="vulnharness.auth/v1",
     mcp_recording="relay-v1",
 )

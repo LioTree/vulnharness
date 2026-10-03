@@ -19,6 +19,13 @@ bin/vulnharness save --target /work/target /work/bench/project/case
 refresh belongs to an external gateway. Each run freezes its effective config in
 `~/.vulnharness/engine/<run>/experiment.json`. Nothing is generated in the target.
 
-Build images with `./build-images.sh`. Recorded image tags and schema identifiers
-are immutable data-format identities, not separate user-facing product editions.
-There is one supported ACP launch path. Saved evidence is judged in vulnharness-bench.
+Official images, native configuration compilers, runtime observers and image tests
+live in [vulnharness-images](https://github.com/LioTree/vulnharness-images).
+Run that repository's `build-images.sh`, then configure its immutable image tags
+in `~/.vulnharness/config.json`. Any Docker registry or local image can be used.
+
+Each container keeps the original interactive Pi, Codex or OpenCode TUI in tmux.
+`attach` is read-only by default; `attach --write` explicitly transfers keyboard
+control to the existing TUI. It never creates a second agent. ACP is not used.
+Saved evidence is judged separately in vulnharness-bench. Historical condition
+files and archives remain readable; retired images are not launched.
