@@ -10,7 +10,6 @@ from typing import Any
 
 LEGACY_SCHEMA = "vulnharness.experiment/v2"
 SCHEMA = "vulnharness.experiment/v3"
-HASH_LEN = 12
 V2_FILES = ("schema", "image", "models", "prompt.md", "skills", "mcp")
 # Harness-native system prompts and tool implementations are not independently
 # alignable across Pi, Codex, and OpenCode, so they are not a condition factor.
@@ -213,33 +212,8 @@ def condition_id_v2(files: dict[str, str]) -> str:
     missing = [name for name in V2_FILES if name not in files]
     if missing:
         raise ExperimentError(f"condition is missing {', '.join(missing)}")
-    digest = hashlib.sha256()
-    for name in V2_FILES:
-        digest.update(name.encode("utf-8"))
-        digest.update(b"\0")
-        digest.update(files[name].encode("utf-8"))
-        digest.update(b"\0")
-    return digest.hexdigest()[:HASH_LEN]
-
-
-def acp_mcp_servers(mcp: dict[str, Any]) -> list[dict[str, Any]]:
-    """ACP session/new mcpServers. Empty is valid. No extra servers are added."""
-    servers = []
-    for item in mcp.get("servers") or []:
-        servers.append(
-            {
-                "name": item["name"],
-                "command": item["command"],
-                "args": list(item.get("args") or []),
-                "env": list(item.get("env") or []),
-            }
-        )
-    return servers
-
-
-def split_model(model_id: str) -> tuple[str, str]:
-    provider, _, model = model_id.partition("/")
-    return provider, model
+    from cli.condition import hash_condition
+    return hash_condition(files, V2_FILES)
 
 
 def write_condition_v2(directory: Path, files: dict[str, str]) -> None:
@@ -249,7 +223,8 @@ def write_condition_v2(directory: Path, files: dict[str, str]) -> None:
 
 
 def read_condition_v2(directory: Path) -> dict[str, str]:
-    return {name: (directory / name).read_text(encoding="utf-8") for name in V2_FILES}
+    from cli.condition import read_condition_files
+    return read_condition_files(directory, V2_FILES)
 
 
 def is_v2_condition(directory: Path) -> bool:

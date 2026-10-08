@@ -57,26 +57,6 @@ def successful_prompt_count(transcript: str) -> int:
     return count
 
 
-def commit_followup_ledger(
-    run_dir: Path,
-    *,
-    text: str,
-    session_id: str,
-    status: dict[str, Any],
-) -> None:
-    """Append one human follow-up. Identical text may be sent twice; do not dedupe."""
-    if status.get("phase") != "follow-up-finished" or not status.get("stopReason"):
-        raise FollowUpError("refusing to record a follow-up that did not return stopReason")
-    if not session_id or status.get("sessionId") != session_id:
-        raise FollowUpError("refusing to record a follow-up for a different session")
-    line = json.dumps(
-        {"text": text, "sessionId": session_id, "stopReason": status["stopReason"]},
-        ensure_ascii=False,
-    )
-    with (run_dir / LEDGER).open("a", encoding="utf-8") as handle:
-        handle.write(line + "\n")
-
-
 def assert_followup_archive_consistent(run_dir: Path) -> None:
     native_path = run_dir / 'trajectory' / 'native-status.json'
     if native_path.is_file():

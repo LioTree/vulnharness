@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-DEFAULT_PI_IMAGE = "vulnharness-pi:0.85.1-native3"
+DEFAULT_PI_IMAGE = "vulnharness-pi:0.85.1-native4"
 DEFAULT_HARNESS = "pi"
 DEFAULT_RUNTIME = "sysbox-runc"
 DEFAULT_EXTRA_HOSTS = ()
@@ -52,10 +52,6 @@ def core_root() -> Path:
 
 def repo_root() -> Path:
     return core_root().parent
-
-
-def package_root() -> Path:
-    return repo_root()
 
 
 def default_home() -> Path:

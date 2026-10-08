@@ -29,3 +29,8 @@ Each container keeps the original interactive Pi, Codex or OpenCode TUI in tmux.
 control to the existing TUI. It never creates a second agent. ACP is not used.
 Saved evidence is judged separately in vulnharness-bench. Historical condition
 files and archives remain readable; retired images are not launched.
+
+`save` requires a completed, idle turn. It briefly pauses the running container,
+copies evidence to a temporary snapshot, then resumes it before compression.
+Only a complete archive is published; failures leave no final run directory and
+can be retried. A container already paused by an operator is not resumed by us.

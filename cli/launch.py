@@ -55,9 +55,8 @@ def assemble_experiment(
     return experiment, models
 
 
-def stage_mcp(document: dict[str, Any], dest: Path, *, legacy: bool = False) -> dict[str, Any]:
-    """Copy pinned server scripts into dest and rewrite args to the container mount."""
-    dest.mkdir(parents=True, exist_ok=True)
+def resolve_mcp(document: dict[str, Any], *, legacy: bool = False) -> dict[str, Any]:
+    """Verify cache receipts and resolve launch pins without copying installation trees."""
     servers = []
     seen: dict[str, Path] = {}
     for server in document.get("servers") or []:
@@ -69,7 +68,6 @@ def stage_mcp(document: dict[str, Any], dest: Path, *, legacy: bool = False) -> 
             from cli.mcp_sources import verify_prepared
             verify_prepared(Path(prepared), item.get("source"), item.get("lock"), item.get("prepared_sha256"))
             source = item["source"]
-            shutil.copytree(prepared, dest / item["name"], symlinks=True, dirs_exist_ok=True)
             root = f"/run/vulnharness/mcp/{item['name']}"
             if source["type"] == "npm":
                 item["command"] = f"{root}/node_modules/.bin/{source['bin']}"
@@ -93,8 +91,7 @@ def stage_mcp(document: dict[str, Any], dest: Path, *, legacy: bool = False) -> 
                     f"MCP script basename {target_name!r} collides; refusing to overwrite"
                 )
             seen[target_name] = source
-            shutil.copyfile(source, dest / target_name)
-            digest = hashlib.sha256((dest / target_name).read_bytes()).hexdigest()
+            digest = hashlib.sha256(source.read_bytes()).hexdigest()
             expected = item.get("content_sha256")
             if expected and expected != digest:
                 raise ExperimentError(
@@ -105,6 +102,19 @@ def stage_mcp(document: dict[str, Any], dest: Path, *, legacy: bool = False) -> 
             item["command"] = item.get("command") or "python3"
         servers.append(item)
     return pin_mcp({"servers": servers}, legacy=legacy)
+
+
+def stage_mcp(document: dict[str, Any], dest: Path, *, legacy: bool = False) -> dict[str, Any]:
+    """Materialize one verified MCP installation per new run."""
+    pinned = resolve_mcp(document, legacy=legacy)
+    dest.mkdir(parents=True, exist_ok=True)
+    for server in document.get('servers') or []:
+        if 'source' in server:
+            shutil.copytree(server['_prepared_dir'], dest / server['name'], symlinks=True, dirs_exist_ok=True)
+        elif server.get('content_path'):
+            source = Path(server['content_path']).expanduser().resolve()
+            shutil.copyfile(source, dest / source.name)
+    return pinned
 
 
 def staged_mcp_matches(directory: Path, pinned: dict[str, Any]) -> bool:

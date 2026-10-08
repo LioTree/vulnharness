@@ -12,7 +12,6 @@ import time
 import shutil
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 from cli.credentials import stage_run_credentials, sync_staged_writeback, stage_auth
@@ -24,12 +23,12 @@ from cli.launch import (
     dump_experiment,
     load_home_providers,
     public_experiment,
+    resolve_mcp,
     stage_mcp,
     staged_mcp_matches,
     v2_files,
 )
 from cli.compose_gen import (
-    ExtraMount,
     mount_from_record,
     mounts_from_config,
     parse_mount,
@@ -158,22 +157,6 @@ def resolve_run_id(args: argparse.Namespace) -> str | None:
     return getattr(args, "run_id", None)
 
 
-def extra_mounts_for_up(home: Home, args: argparse.Namespace, ref: RunRef) -> list[ExtraMount]:
-    project = project_file(home, ref.target_id)
-    if project.is_file():
-        data = json.loads(project.read_text(encoding="utf-8"))
-        cfg = [mount_from_record(item) for item in (data.get("mounts") or [])]
-    else:
-        cfg = mounts_from_config(home)
-    cli = [parse_mount(spec) for spec in (getattr(args, "mount", None) or [])]
-    if cli:
-        extras = cli
-    else:
-        prev = run_by_id(home, ref.target_id, ref.run_id) or {}
-        extras = [mount_from_record(item) for item in (prev.get("extra_mounts") or [])]
-    return cfg + extras
-
-
 def resolve_up_ref(
     home: Home, args: argparse.Namespace, *, condition: str | None = None
 ) -> RunRef:
@@ -269,7 +252,7 @@ def prompt_from_args(args: argparse.Namespace, prev: dict) -> str:
     if getattr(args, "prompt_file", None) and getattr(args, "task", None):
         raise SystemExit("error: pass --prompt-file or --task, not both")
     if getattr(args, "prompt_file", None):
-        return Path(args.prompt_file).read_text(encoding="utf-8")
+        return Path(args.prompt_file).read_bytes().decode("utf-8")
     if args.task:
         return args.task
     return str(prev.get("prompt") or "")
@@ -448,9 +431,7 @@ def launch_experiment(
     checkouts = home.ensure_skill_checkouts(skill_config)
     skill_text, skill_digest = skill_records(checkouts, strict=schema == SCHEMA)
     fetch = getattr(args, "fetch", None)
-    # Stage once to hash script bytes. The container mount is copied under the run engine after the ref exists.
-    with tempfile.TemporaryDirectory() as tmp_mcp:
-        pinned = stage_mcp(mcp_input, Path(tmp_mcp), legacy=schema == LEGACY_SCHEMA) if mcp_input.get("servers") else {"servers": []}
+    pinned = resolve_mcp(mcp_input, legacy=schema == LEGACY_SCHEMA) if mcp_input.get("servers") else {"servers": []}
     experiment["mcp"] = pinned
     experiment["schema"] = schema
     if schema == SCHEMA:
@@ -687,11 +668,11 @@ def cmd_follow_up(args: argparse.Namespace) -> int:
     if not session_path.is_file():
         raise SystemExit("error: this run has no native session to continue")
     text_path = Path(args.text_file).expanduser().resolve()
-    text = text_path.read_text(encoding="utf-8")
+    text = text_path.read_bytes().decode("utf-8")
     if not text.strip():
         raise SystemExit("error: follow-up is empty")
     first = ref.run_dir.parent.parent / "prompt.md"
-    if first.is_file() and text == first.read_text(encoding="utf-8"):
+    if first.is_file() and text == first.read_bytes().decode("utf-8"):
         raise SystemExit("error: follow-up must not replay the first prompt")
     lock = None
     try:

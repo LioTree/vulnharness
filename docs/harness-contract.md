@@ -32,6 +32,25 @@ startup token, native session ID, actual model-evidence level and lifecycle phas
 prompts enter `human-followups.jsonl`; automatic agent notifications are not human
 follow-ups. Busy, failed or unverified runs cannot be saved as completed runs.
 
+Evidence is scoped to the current human turn, not inherited from the previous
+turn. Child status separates routing, parent lineage, execution and completion;
+`execution-confirmed` does not assert that the lead used the result. Missing or
+conflicting facts are retained, and do not automatically change a judgment.
+
+For `save`, core holds its follow-up lock, checks idle completion, briefly pauses
+the run container and rechecks the archived turn/ledger consistency before copying
+evidence. The frozen input sizes must match the observer checkpoint: unprocessed
+native events cause a retryable refusal, not a falsely idle snapshot. Older live
+native images without checkpoints must be stopped by the operator before export;
+their immutable historical records remain readable. A `finally` restore runs even on copy failure. Compression and atomic
+publication happen after the container resumes. Stopped/removed containers need
+no pause; an existing operator pause is refused. If Docker cannot restore the
+container, save fails visibly and publishes nothing; the operator must recover it.
+The two fixed contract paths are copied with `docker cp` when the container exists,
+so native root-private files are preserved without changing source permissions or
+using sudo. Removed-container exports use the immutable host files and require
+ordinary read access.
+
 The adapter generates private native configuration; host-native behavior files
 are not mounted. API keys are staged read-only for the declared providers using
 `vulnharness.auth/v1`, never included in condition identity, and never written back.

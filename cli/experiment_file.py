@@ -275,7 +275,7 @@ def load_experiment_file(path: Path) -> ExperimentFile:
     models = _models(data["models"])
     prompt_path = _relative_file(data["prompt_file"], base=source.parent, label="prompt_file")
     try:
-        prompt = prompt_path.read_text(encoding="utf-8")
+        prompt = prompt_path.read_bytes().decode("utf-8")
     except UnicodeDecodeError as exc:
         raise ExperimentError(f"prompt_file is not UTF-8: {prompt_path}") from exc
     raw_skills = data["skills"]

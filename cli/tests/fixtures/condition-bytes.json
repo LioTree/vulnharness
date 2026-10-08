@@ -1,0 +1,5 @@
+[
+  {"schema":"v1","files":{"image":"image:tag\r\n","model":"provider/model\r\nxhigh\r\n","prompt.md":"first\r\nsecond","skills":""},"id":"38214b70c299"},
+  {"schema":"vulnharness.experiment/v2","files":{"schema":"vulnharness.experiment/v2\r\n","image":"image:tag\r\n","models":"{}\r\n","prompt.md":"first\r\nsecond","skills":"","mcp":"{}"},"id":"4f044a9efa7a"},
+  {"schema":"vulnharness.experiment/v3","files":{"schema":"vulnharness.experiment/v3\r\n","image":"image:tag\r\n","models":"{}\r\n","prompt.md":"first\r\nsecond","skills":"","mcp":"{}"},"id":"245587e13934"}
+]

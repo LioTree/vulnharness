@@ -239,7 +239,7 @@ class ExperimentFileTest(unittest.TestCase):
     def test_shipped_example_is_valid_and_keeps_probe_pin(self) -> None:
         example = Path(__file__).resolve().parents[2] / "docs" / "examples" / "experiment.json"
         loaded = load_experiment_file(example)
-        self.assertEqual(loaded.image, "vulnharness-codex:0.145.0-native3")
+        self.assertEqual(loaded.image, "vulnharness-codex:0.145.0-native4")
         self.assertEqual(
             loaded.mcp["servers"][0]["source"]["version"],
             "2025.8.21",

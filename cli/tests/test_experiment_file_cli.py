@@ -85,6 +85,9 @@ class ExperimentFileCliTest(unittest.TestCase):
         self._env_patch = patch.dict("os.environ", {"FETCH_CALLS": "/tmp/vulnharness-fetch-placeholder"})
         self._env_patch.start()
         self.addCleanup(self._env_patch.stop)
+        docker = patch('cli.save.docker', return_value='')
+        docker.start()
+        self.addCleanup(docker.stop)
 
     def run_up(self, home: Path, target: Path, config: Path, *extra: str) -> int:
         with (
