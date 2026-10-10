@@ -108,24 +108,9 @@ class SaveSnapshotTest(unittest.TestCase):
         self.assertTrue(any(args[0]=='cp' for args in self.calls))
         self.assertFalse(any(args[0] in {'pause','unpause'} for args in self.calls))
 
-    def test_observer_checkpoint_rejects_unprocessed_events(self):
+    def test_snapshot_accepts_intermediate_evidence_without_checkpoint(self):
         root = self.ref.run_dir / 'trajectory'
-        (root / 'native-events.jsonl').write_text('{}\n')
-        (root / 'native-status.json').write_text(json.dumps({'observer_files': {'native-events.jsonl': 0}}))
-        with self.assertRaisesRegex(save.FollowUpError, 'not caught up'):
-            save.assert_observer_caught_up(self.ref.run_dir, running=True)
-        (root / 'native-status.json').write_text(json.dumps({'observer_files': {'native-events.jsonl': 3}}))
-        save.assert_observer_caught_up(self.ref.run_dir, running=True)
-
-    def test_live_legacy_checkpoint_is_not_silently_trusted(self):
-        path = self.ref.run_dir / 'trajectory' / 'native-status.json'
-        path.write_text('{}')
-        with self.assertRaisesRegex(save.FollowUpError, 'lacks an observer checkpoint'):
-            save.assert_observer_caught_up(self.ref.run_dir, running=True)
-        save.assert_observer_caught_up(self.ref.run_dir, running=False)
-
-    def test_observer_checkpoint_cannot_escape_run(self):
-        path = self.ref.run_dir / 'trajectory' / 'native-status.json'
-        path.write_text(json.dumps({'observer_files': {'../../README.md': 7}}))
-        with self.assertRaises(save.FollowUpError):
-            save.assert_observer_caught_up(self.ref.run_dir, running=True)
+        (root / 'native-status.json').write_text(json.dumps({'phase': 'prompt-started'}))
+        result = self.perform()
+        self.assertTrue((result/'trajectory.tar.gz').is_file())
+        self.assertFalse(self.paused)

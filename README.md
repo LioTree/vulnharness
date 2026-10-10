@@ -7,7 +7,7 @@ runtime and provider transport are recorded separately on the run.
 ```sh
 bin/vulnharness up --target /work/target --experiment-file /work/experiment.json
 bin/vulnharness attach --target /work/target
-bin/vulnharness follow-up --target /work/target --text-file /work/follow-up.md
+bin/vulnharness attach --target /work/target --write  # enter later prompts in the native TUI
 bin/vulnharness save --target /work/target /work/bench/project/case
 ```
 
@@ -19,7 +19,7 @@ bin/vulnharness save --target /work/target /work/bench/project/case
 refresh belongs to an external gateway. Each run freezes its effective config in
 `~/.vulnharness/engine/<run>/experiment.json`. Nothing is generated in the target.
 
-Official images, native configuration compilers, runtime observers and image tests
+Official images, native configuration compilers, TUI launchers and image tests
 live in [vulnharness-images](https://github.com/LioTree/vulnharness-images).
 Run that repository's `build-images.sh`, then configure its immutable image tags
 in `~/.vulnharness/config.json`. Any Docker registry or local image can be used.
@@ -30,7 +30,7 @@ control to the existing TUI. It never creates a second agent. ACP is not used.
 Saved evidence is judged separately in vulnharness-bench. Historical condition
 files and archives remain readable; retired images are not launched.
 
-`save` requires a completed, idle turn. It briefly pauses the running container,
+`save` captures raw evidence, including intermediate runs. It briefly pauses the running container,
 copies evidence to a temporary snapshot, then resumes it before compression.
 Only a complete archive is published; failures leave no final run directory and
 can be retried. A container already paused by an operator is not resumed by us.

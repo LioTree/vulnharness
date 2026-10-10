@@ -9,16 +9,10 @@ import re
 import subprocess
 import tarfile
 import tempfile
+import fcntl
 from contextlib import contextmanager
 from pathlib import Path
 
-from cli.followup import (
-    FollowUpError,
-    LEDGER,
-    acquire_follow_up_lock,
-    assert_followup_archive_consistent,
-    release_follow_up_lock,
-)
 from cli.condition import FILE_ORDER
 from cli.experiment import V2_FILES, is_v2_condition
 from cli.run_store import RunRef
@@ -96,22 +90,6 @@ def frozen_run(ref: RunRef):
         docker('unpause', ident)
 
 
-def assert_observer_caught_up(run_dir: Path, *, running: bool) -> None:
-    """Frozen files must include no lifecycle events ahead of the saved status."""
-    root = run_dir / 'trajectory'
-    state_path = root / 'native-status.json'
-    if not state_path.is_file(): return  # Historical ACP reader compatibility.
-    state = json.loads(state_path.read_text())
-    offsets = state.get('observer_files')
-    if offsets is None and not running: return  # Immutable historical exports.
-    if not isinstance(offsets, dict) or not offsets:
-        raise FollowUpError('native image lacks an observer checkpoint; update the image for new runs, or stop this old container before saving')
-    for name, offset in offsets.items():
-        path = root / name
-        if not path.resolve().is_relative_to(root.resolve()) or not isinstance(offset, int) or not path.is_file() or path.stat().st_size != offset:
-            raise FollowUpError('native observer has not caught up with its frozen input; retry save after it processes the new events')
-
-
 def save_catalog(
     ref: RunRef,
     vuln_dir: Path,
@@ -170,8 +148,11 @@ def save_catalog(
         raise SystemExit(f"error: catalog run already exists: {catalog_run}")
     lock = None
     try:
-        lock = acquire_follow_up_lock(ref.run_dir)
-        assert_followup_archive_consistent(ref.run_dir)
+        lock = (ref.run_dir / '.save.lock').open('a')
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit('error: another save is in progress')
         catalog_run.parent.mkdir(parents=True, exist_ok=True)
         # Same filesystem as the destination makes publication one rename.
         with tempfile.TemporaryDirectory(prefix='.save-', dir=catalog_run.parent) as tmp:
@@ -181,7 +162,6 @@ def save_catalog(
             snapshot.mkdir()
             output.mkdir()
             with frozen_run(ref) as (container, running):
-                assert_followup_archive_consistent(ref.run_dir)
                 for name in ('trajectory', 'artifacts'):
                     source = ref.run_dir / name
                     if source.is_dir():
@@ -194,17 +174,15 @@ def save_catalog(
                             docker('cp', f'{container}:{fixed}/.', str(dest))
                         else:
                             shutil.copytree(source, dest, symlinks=True)
-                for name in ('image.digest', 'skills.digest', 'provenance.json', 'experiment-public.json', 'acp-status.json', 'acp-session.json', 'acp.jsonl', LEDGER):
+                for name in ('image.digest', 'skills.digest', 'provenance.json', 'experiment-public.json', 'acp-status.json', 'acp-session.json', 'acp.jsonl', 'human-followups.jsonl'):
                     source = ref.run_dir / name
                     if source.is_file():
                         shutil.copyfile(source, snapshot / name)
-                assert_followup_archive_consistent(snapshot)
-                assert_observer_caught_up(snapshot, running=running)
             # No compression or Git work while the original TUI is paused.
             for source in snapshot.iterdir():
                 if source.is_file() and (source.name != 'skills.digest' or source.stat().st_size):
                     shutil.copyfile(source, output / source.name)
-            for name in ('native-status.json', 'native-session.json', 'native-turns.jsonl', LEDGER):
+            for name in ('native-status.json', 'native-session.json', 'native-turns.jsonl', 'human-followups.jsonl'):
                 source = snapshot / 'trajectory' / name
                 if source.is_file():
                     shutil.copyfile(source, output / name)
@@ -217,7 +195,5 @@ def save_catalog(
                 raise SystemExit(f'error: catalog run already exists: {catalog_run}')
             os.rename(output, catalog_run)
         return catalog_run
-    except FollowUpError as exc:
-        raise SystemExit(f"error: {exc}") from exc
     finally:
-        release_follow_up_lock(lock)
+        if lock is not None: lock.close()
