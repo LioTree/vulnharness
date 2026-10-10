@@ -30,7 +30,7 @@ vulnharness up \
 
 The `image` must be an installed image listed in
 `~/.vulnharness/config.json` under `harnesses[<harness.json id>]` (for example,
-`harnesses.codex`, for example `vulnharness-codex:0.145.0-native7`).
+`harnesses.codex`, for example `vulnharness-codex:0.145.0-native8`).
 Machine config is only the local default: image allowlisting, runtime, extra
 hosts, and mounts. It is not a second copy of the experiment. The experiment
 file owns the condition inputs below.
