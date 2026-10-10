@@ -22,6 +22,9 @@ PI_MANIFEST = HarnessManifest(
 
 
 def write_profile(home: Path) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    if not (home / "config.json").exists():
+        (home / "config.json").write_text('{"runtime":"sysbox-runc","extra_hosts":[],"harnesses":{"pi":"fixture-harness:test"},"mounts":[]}\n')
     profile = home / "profiles" / "pi"
     profile.mkdir(parents=True)
     (profile / "auth.json").write_text("{}\n", encoding="utf-8")

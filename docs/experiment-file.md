@@ -30,7 +30,7 @@ vulnharness up \
 
 The `image` must be an installed image listed in
 `~/.vulnharness/config.json` under `harnesses[<harness.json id>]` (for example,
-`harnesses.codex`, for example `vulnharness-codex:0.145.0-native8`).
+`harnesses.codex`). The CLI never supplies this tag.
 Machine config is only the local default: image allowlisting, runtime, extra
 hosts, and mounts. It is not a second copy of the experiment. The experiment
 file owns the condition inputs below.
@@ -148,5 +148,4 @@ is planned for this contract.
 Configuration receipts prove routing intent, not child execution. Verify actual
 parent and child traces and completed tool results; a parent reply or an idle
 screen alone does not establish child completion. Native TUI attachment is
-read-only by default. Human follow-up is serial: wait until the preceding turn
-finishes before submitting another prompt.
+read-only by default. Later human input is entered directly in that TUI.

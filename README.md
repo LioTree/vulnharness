@@ -21,8 +21,7 @@ refresh belongs to an external gateway. Each run freezes its effective config in
 
 Official images, native configuration compilers, TUI launchers and image tests
 live in [vulnharness-images](https://github.com/LioTree/vulnharness-images).
-Run that repository's `build-images.sh`, then configure its immutable image tags
-in `~/.vulnharness/config.json`. Any Docker registry or local image can be used.
+Run that repository's `build-images.sh`, then explicitly configure immutable image tags in `~/.vulnharness/config.json`. The CLI has no built-in harness or image default and never selects `latest`: an empty `harnesses` map is an error until the operator names each image. Any contract-compliant local or registry image can be used.
 
 Each container keeps the original interactive Pi, Codex or OpenCode TUI in tmux.
 `attach` is read-only by default; `attach --write` explicitly transfers keyboard

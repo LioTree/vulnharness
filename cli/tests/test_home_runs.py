@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from cli.compose_gen import write_compose
 from cli.harness import CredentialSpec, HarnessFile, HarnessManifest
-from cli.home import DEFAULT_PI_IMAGE, Home
+from cli.home import Home
 from cli.tests.current_cli import main, NATIVE
 from cli.run_store import (
     display_name,
@@ -32,6 +32,11 @@ PI_MANIFEST = HarnessManifest(
 
 
 def write_profile(home: Path) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    if not (home / "config.json").exists():
+        (home / "config.json").write_text(
+            '{"runtime":"sysbox-runc","extra_hosts":[],"harnesses":{"pi":"fixture-harness:test"},"mounts":[]}\n'
+        )
     profile = home / "profiles" / "pi"
     profile.mkdir(parents=True, exist_ok=True)
     for name in PI_MANIFEST.requires:
@@ -70,7 +75,7 @@ class HomeRunsTest(unittest.TestCase):
             write_compose(
                 home,
                 ref,
-                image=DEFAULT_PI_IMAGE,
+                image="fixture-harness:test",
                 profile=home.profile_dir("pi"),
                 skill_checkouts=[skills],
                 files=PI_MANIFEST.files,
@@ -119,7 +124,7 @@ class HomeRunsTest(unittest.TestCase):
             cfg_path = home_root / "config.json"
             self.assertTrue(cfg_path.is_file())
             data = json.loads(cfg_path.read_text())
-            self.assertEqual(data["harnesses"]["pi"], DEFAULT_PI_IMAGE)
+            self.assertEqual(data["harnesses"]["pi"], "fixture-harness:test")
             self.assertEqual(data["mounts"], [])
             self.assertNotIn("skills", data)
             self.assertNotIn("image", data)
@@ -186,6 +191,8 @@ class HomeRunsTest(unittest.TestCase):
             home_root = Path(tmp) / "home"
             target = Path(tmp) / "plug"
             target.mkdir()
+            (home_root / "config.json").parent.mkdir()
+            (home_root / "config.json").write_text('{"runtime":"sysbox-runc","extra_hosts":[],"harnesses":{"pi":"fixture-harness:test"},"mounts":[]}\n')
             with self.assertRaises(SystemExit) as cm:
                 main(["up", "--home", str(home_root), "--target", str(target), "--no-start"])
             self.assertIn("missing", str(cm.exception))
