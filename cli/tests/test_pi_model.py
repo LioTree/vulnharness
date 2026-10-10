@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import tempfile
+import json
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -60,8 +61,9 @@ class ModelPassThroughTest(unittest.TestCase):
             engine = next((home_root / "engine").iterdir())
             self.assertFalse((engine / "settings.json").exists())
             compose = (engine / "docker-compose.yaml").read_text()
-            self.assertIn("VULNHARNESS_MODEL=grok-oauth/grok-4.6", compose)
-            self.assertIn("VULNHARNESS_EFFORT=high", compose)
+            env=json.loads(compose)['services']['vulnharness']['environment']
+            self.assertEqual(env['VULNHARNESS_MODEL'],'grok-oauth/grok-4.6')
+            self.assertEqual(env['VULNHARNESS_EFFORT'],'high')
             self.assertNotIn("VULNHARNESS_PI_", compose)
             self.assertNotIn("target: /root/.pi/agent/models.json", compose)
             index = Home(home_root).load_index()
@@ -106,7 +108,7 @@ class ModelPassThroughTest(unittest.TestCase):
             )
             self.assertEqual(main(["up", *args, "--run-id", "keep"]), 0)
             compose = next((home_root / "engine").glob("*/docker-compose.yaml")).read_text()
-            self.assertIn("VULNHARNESS_MODEL=grok-oauth/grok-4.6", compose)
+            self.assertEqual(json.loads(compose)['services']['vulnharness']['environment']['VULNHARNESS_MODEL'],'grok-oauth/grok-4.6')
 
     def test_effort_rejected_when_harness_has_none(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

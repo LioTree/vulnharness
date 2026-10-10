@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-DEFAULT_PI_IMAGE = "vulnharness-pi:0.85.1-native6"
+DEFAULT_PI_IMAGE = "vulnharness-pi:0.85.1-native8"
 DEFAULT_HARNESS = "pi"
 DEFAULT_RUNTIME = "sysbox-runc"
 DEFAULT_EXTRA_HOSTS = ()

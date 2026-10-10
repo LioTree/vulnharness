@@ -33,6 +33,14 @@ to prevent automatic replay after a crash. No conversation observer, checkpoint,
 turn counter or follow-up ledger is required. Judge derives those facts from native
 trajectories. Historical sidecars remain readable and are not rewritten.
 
+The shared Images runtime calls two image-local executables, `adapter/prepare`
+and `adapter/launch`, under `/opt/vulnharness`. It contains no harness name
+registry. A third-party image can implement these scripts in any language;
+configuration conversion and native launch/resume are adapter responsibilities.
+See the Images repository's `docs/adapter.md` for that optional reusable runtime
+boundary. Core still only consumes the existing manifest/startup/send/attach
+contract; it does not import image adapters.
+
 For `save`, core serializes saves, briefly pauses the run container, and copies the
 fixed evidence directories. It accepts intermediate evidence; saving does not
 prove completion or eligibility for the benchmark. A `finally` restore runs even

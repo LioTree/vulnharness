@@ -77,15 +77,13 @@ class HomeRunsTest(unittest.TestCase):
                 task="{{hunt:logic}}",
             )
             text = ref.compose_file.read_text()
-            self.assertIn(f"name: {ref.project}", text)
-            self.assertIn(f"container_name: {ref.project}", text)
+            doc=json.loads(text)
+            service=doc['services']['vulnharness']
+            self.assertEqual(doc['name'],ref.project)
+            self.assertEqual(service['container_name'],ref.project)
             self.assertNotIn("grok-oauth:172.20.0.1", text)
-            self.assertIn("target: /workspace/target", text)
-            self.assertIn("target: /workspace/artifacts", text)
-            self.assertIn("target: /var/lib/vulnharness/trajectory", text)
-            self.assertIn("target: /root/.agents/skills", text)
-            self.assertIn("target: /run/vulnharness/secrets", text)
-            self.assertIn("target: /run/vulnharness/prompt.md", text)
+            targets={volume['target'] for volume in service['volumes']}
+            self.assertTrue({'/workspace/target','/workspace/artifacts','/var/lib/vulnharness/trajectory','/root/.agents/skills/skills','/run/vulnharness/secrets','/run/vulnharness/prompt.md'} <= targets)
             self.assertIn("{{hunt:logic}}", (ref.engine_dir / "prompt.md").read_text())
             self.assertNotIn("TASK=", text)
             self.assertNotIn("VULNHARNESS_PI_", text)
@@ -144,7 +142,8 @@ class HomeRunsTest(unittest.TestCase):
             self.assertEqual(json.loads(cfg_path.read_text())["harnesses"]["pi"], "custom:1")
             self.assertTrue((home_root / "engine").is_dir())
             texts = [p.read_text() for p in (home_root / "engine").glob("*/docker-compose.yaml")]
-            self.assertTrue(any("custom:1" in text and "source: " + str(target) in text for text in texts))
+            services = [json.loads(text)['services']['vulnharness'] for text in texts]
+            self.assertTrue(any(service['image']=='custom:1' and any(volume['source']==str(target) for volume in service['volumes']) for service in services))
             self.assertNotIn("docker-compose.yaml", list(p.name for p in target.iterdir()))
 
     def test_profile_uses_image_id_not_short_name(self) -> None:
@@ -229,13 +228,9 @@ class HomeRunsTest(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
             compose = next((home_root / "engine").iterdir()) / "docker-compose.yaml"
-            text = compose.read_text()
-            self.assertIn("target: /workspace/wordpress", text)
-            self.assertIn("target: /workspace/scratch", text)
-            wp_idx = text.index("/workspace/wordpress")
-            sc_idx = text.index("/workspace/scratch")
-            self.assertIn("read_only: true", text[wp_idx : wp_idx + 80])
-            self.assertIn("read_only: false", text[sc_idx : sc_idx + 80])
+            mounts = {volume['target']:volume for volume in json.loads(compose.read_text())['services']['vulnharness']['volumes']}
+            self.assertTrue(mounts['/workspace/wordpress']['read_only'])
+            self.assertFalse(mounts['/workspace/scratch']['read_only'])
 
     def test_run_id_resumes_existing_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
