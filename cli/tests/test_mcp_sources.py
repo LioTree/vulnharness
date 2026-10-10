@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from cli.experiment import ExperimentError, pin_mcp
 from cli.mcp_sources import prepare_sources, source_spec, tree_digest, validate_lock
-from cli.launch import stage_mcp, staged_mcp_matches
+from cli.launch import resolve_mcp, stage_mcp, staged_mcp_matches
 
 
 class McpSourcesTest(unittest.TestCase):
@@ -24,7 +24,14 @@ class McpSourcesTest(unittest.TestCase):
             commit = subprocess.check_output(["git", "-C", str(repo), "rev-parse", "HEAD"], text=True).strip()
             document = {"servers": [{"name": "example", "command": "python3", "source": {"type": "git", "url": repo.as_uri(), "commit": commit, "entry": "server.py"}}]}
             prepared = prepare_sources(document, root / "cache", "fixture-image")
-            pinned = stage_mcp(prepared, root / "stage")
+            with patch('cli.launch.shutil.copytree', side_effect=AssertionError('pin resolution must not materialize a tree')):
+                resolved = resolve_mcp(prepared)
+            import shutil
+            with patch('cli.launch.shutil.copytree', wraps=shutil.copytree) as copying:
+                pinned = stage_mcp(prepared, root / "stage")
+                # copytree recurses; only the root install tree is materialized once.
+                self.assertEqual(sum(str(call.args[0]) == prepared['servers'][0]['_prepared_dir'] for call in copying.call_args_list), 1)
+            self.assertEqual(pinned, resolved)
             self.assertEqual(pinned["servers"][0]["source"]["commit"], commit)
             self.assertNotIn("_prepared_dir", json.dumps(pinned))
             self.assertTrue(staged_mcp_matches(root / "stage", pinned))

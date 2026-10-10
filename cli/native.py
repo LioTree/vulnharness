@@ -26,10 +26,10 @@ def wait_ready(ref, timeout=180, previous_token=None):
     raise SystemExit(f'error: native TUI did not become ready; see {ref.run_dir}/trajectory/tui.log')
 
 
-def send(ref, manifest, text, *, followup=False):
+def send(ref, manifest, text):
     if manifest.native is None:
         raise SystemExit('error: a native TUI image is required')
-    command = ['docker', 'exec', '-i', ref.project, *manifest.native.command, 'follow-up' if followup else 'send']
+    command = ['docker', 'exec', '-i', ref.project, *manifest.native.command, 'send']
     proc = subprocess.run(command, input=text, text=True, capture_output=True)
     if proc.returncode:
         raise SystemExit('error: native prompt failed: ' + (proc.stderr or proc.stdout).strip())

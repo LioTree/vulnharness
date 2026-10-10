@@ -34,6 +34,9 @@ class SaveAndFetchTest(unittest.TestCase):
         self._manifest = patch("cli.main.read_manifest", return_value=PI_MANIFEST)
         self._manifest.start()
         self.addCleanup(self._manifest.stop)
+        docker = patch('cli.save.docker', return_value='')
+        docker.start()
+        self.addCleanup(docker.stop)
 
     def test_fetch_failure_does_not_start(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

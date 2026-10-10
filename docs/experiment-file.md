@@ -30,7 +30,7 @@ vulnharness up \
 
 The `image` must be an installed image listed in
 `~/.vulnharness/config.json` under `harnesses[<harness.json id>]` (for example,
-`harnesses.codex`, for example `vulnharness-codex:0.145.0-native3`).
+`harnesses.codex`, for example `vulnharness-codex:0.145.0-native6`).
 Machine config is only the local default: image allowlisting, runtime, extra
 hosts, and mounts. It is not a second copy of the experiment. The experiment
 file owns the condition inputs below.
@@ -96,7 +96,7 @@ transport, requires `--new`. The old run's provenance is not rewritten.
 `--new` creates another run. `--new` of the same condition keeps that run's
 environment and dependency locks even if the machine defaults changed. Pass
 `--refresh-environment` to take the current defaults; on an existing run that
-flag is rejected and `--new` is required. `follow-up` and `save` operate on the
+flag is rejected and `--new` is required. `attach` and `save` operate on the
 prepared run and do not need the input file again.
 
 ## Authentication

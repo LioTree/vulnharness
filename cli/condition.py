@@ -6,7 +6,7 @@ import hashlib
 import subprocess
 from pathlib import Path
 
-from cli.skills_lock import SKIP_DIR_NAMES, dir_digest, discover_skills
+from cli.skills_lock import dir_digest, discover_skills
 
 HASH_LEN = 12
 FILE_ORDER = ("image", "model", "prompt.md", "skills")
@@ -31,24 +31,28 @@ def condition_bodies(
     }
 
 
-def condition_id(files: dict[str, str]) -> str:
+def hash_condition(files: dict[str, str | bytes], order: tuple[str, ...]) -> str:
     digest = hashlib.sha256()
-    for name in FILE_ORDER:
+    for name in order:
         digest.update(name.encode("utf-8"))
         digest.update(b"\0")
-        digest.update(files[name].encode("utf-8"))
+        body = files[name]
+        digest.update(body.encode("utf-8") if isinstance(body, str) else body)
         digest.update(b"\0")
     return digest.hexdigest()[:HASH_LEN]
 
 
-def write_condition(directory: Path, files: dict[str, str]) -> None:
-    directory.mkdir(parents=True, exist_ok=True)
-    for name in FILE_ORDER:
-        (directory / name).write_text(files[name], encoding="utf-8")
+def condition_id(files: dict[str, str | bytes]) -> str:
+    return hash_condition(files, FILE_ORDER)
+
+
+def read_condition_files(directory: Path, order: tuple[str, ...]) -> dict[str, str]:
+    # Binary reads preserve CRLF and missing final newlines. Decode only after reading.
+    return {name: (directory / name).read_bytes().decode("utf-8") for name in order}
 
 
 def read_condition(directory: Path) -> dict[str, str]:
-    return {name: (directory / name).read_text(encoding="utf-8") for name in FILE_ORDER}
+    return read_condition_files(directory, FILE_ORDER)
 
 
 def _git(cwd: Path, *args: str) -> str | None:
@@ -105,9 +109,3 @@ def skill_records(roots: Path | list[Path], *, strict: bool = False) -> tuple[st
     skills = "".join(line + "\n" for line in lines)
     digest = "".join(line + "\n" for line in dirty)
     return skills, digest
-
-
-def tree_has_files(path: Path) -> bool:
-    if not path.is_dir():
-        return False
-    return any(p.is_file() and not any(part in SKIP_DIR_NAMES for part in p.parts) for p in path.rglob("*"))

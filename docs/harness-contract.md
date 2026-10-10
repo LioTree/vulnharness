@@ -24,13 +24,26 @@ are not rewritten in stored records. Retired ACP manifests can be inspected for
 historical evidence, but cannot launch new or resumed runs.
 
 The `native` manifest declares `command`, `attach` and `attach_write` argument
-arrays. The command implements `send` and `follow-up`, accepting UTF-8 text on
+arrays. The command implements `send`, accepting the first prompt as UTF-8 text on
 stdin; attachment connects the existing original TUI, read-only by default.
-Runtime state is `/var/lib/vulnharness/trajectory/native-status.json`, with a fresh
-startup token, native session ID, actual model-evidence level and lifecycle phase.
-`native-turns.jsonl` records completed human turns. Only successful later human
-prompts enter `human-followups.jsonl`; automatic agent notifications are not human
-follow-ups. Busy, failed or unverified runs cannot be saved as completed runs.
+Use `attach --write` for later human input. Startup health has a fresh token and
+ready/error phase; it does not describe model acceptance, actual model execution,
+turn completion or child execution. One-time submission is recorded before paste
+to prevent automatic replay after a crash. No conversation observer, checkpoint,
+turn counter or follow-up ledger is required. Judge derives those facts from native
+trajectories. Historical sidecars remain readable and are not rewritten.
+
+For `save`, core serializes saves, briefly pauses the run container, and copies the
+fixed evidence directories. It accepts intermediate evidence; saving does not
+prove completion or eligibility for the benchmark. A `finally` restore runs even
+on copy failure. Compression and atomic
+publication happen after the container resumes. Stopped/removed containers need
+no pause; an existing operator pause is refused. If Docker cannot restore the
+container, save fails visibly and publishes nothing; the operator must recover it.
+The two fixed contract paths are copied with `docker cp` when the container exists,
+so native root-private files are preserved without changing source permissions or
+using sudo. Removed-container exports use the immutable host files and require
+ordinary read access.
 
 The adapter generates private native configuration; host-native behavior files
 are not mounted. API keys are staged read-only for the declared providers using
