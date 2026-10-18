@@ -531,7 +531,7 @@ class V4CliDerivationTest(ExperimentFileCliTest):
             record = run_record(home, "one")
             engine = Path(record["engine_dir"]) / "experiment.json"
             saved = json.loads(engine.read_text())
-            saved["schema"] = "vulnharness.experiment/v5"
+            saved["schema"] = "vulnharness.experiment/v6"
             engine.write_text(json.dumps(saved, indent=2) + "\n")
             before = (home / "index.json").read_bytes()
             with self.assertRaisesRegex(SystemExit, "unknown saved experiment schema"):
@@ -572,6 +572,57 @@ class V4CliDerivationTest(ExperimentFileCliTest):
             self.assertEqual(schema, "vulnharness.experiment/v3\n")
             self.assertNotIn("capacity", json.dumps(saved["models"]))
             self.assertEqual(saved["models"]["main"]["effort"], "high")
+
+
+    def test_v5_cli_keeps_alias_and_dial_out_of_identity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, config, _ = create_fixture(Path(tmp))
+            document = {
+                "schema": "vulnharness.experiment-file/v3",
+                "image": "test-codex:0.145.0-v2",
+                "models": {
+                    "main": {"model": "grok-4.6", "effort": "low", "capacity": {"context_tokens": 128000}},
+                    "roles": {"subagent": {"model": "grok-4.6", "effort": "low", "required": True, "capacity": {"context_tokens": 128000}}},
+                },
+                "prompt_file": "prompt.md",
+                "skills": [],
+                "mcp": {"servers": []},
+                "providers": {
+                    "grok-oauth": {
+                        "base_url": "http://grok-oauth:8317/v1",
+                        "wire": "responses",
+                        "upstream_base_url": "https://api.x.ai/v1",
+                    }
+                },
+            }
+            write_input(config, document)
+            self.assertEqual(self.run_up(home, target, config, "--run-id", "one"), 0)
+            saved, _, schema = self.models_of(home, "one")
+            self.assertEqual(schema, "vulnharness.experiment/v5\n")
+            self.assertNotIn("grok-oauth", json.dumps(saved["models"]))
+            self.assertNotIn("http://grok-oauth:8317/v1", json.dumps(saved["models"]))
+            self.assertEqual(saved["models"]["provider"]["upstream_base_url"], "https://api.x.ai/v1")
+            record = run_record(home, "one")
+            provenance = json.loads((Path(record["run_dir"]) / "provenance.json").read_text())
+            self.assertEqual(provenance["provider_transport"]["grok-oauth"]["base_url"], "http://grok-oauth:8317/v1")
+            self.assertEqual(provenance["provider_transport"]["grok-oauth"]["upstream_base_url"], "https://api.x.ai/v1")
+
+            document["providers"] = {
+                "renamed-route": {
+                    "base_url": "http://other-gateway:9000/v1",
+                    "wire": "responses",
+                    "upstream_base_url": "https://api.x.ai/v1",
+                }
+            }
+            (home / "auth.json").write_text(json.dumps({"schema": "vulnharness.auth/v1", "providers": {"renamed-route": {"type": "api_key", "key": "fixture-key"}}}))
+            write_input(config, document)
+            self.assertEqual(self.run_up(home, target, config, "--new", "--run-id", "two"), 0)
+            second, _, _ = self.models_of(home, "two")
+            self.assertEqual(saved["models"], second["models"])
+            self.assertEqual(self.run_cli(home, target, "--new", "--run-id", "three", "--effort", "high"), 0)
+            third, _, _ = self.models_of(home, "three")
+            self.assertEqual(third["models"]["main"]["effort"], "high")
+            self.assertEqual(third["models"]["provider"], saved["models"]["provider"])
 
 
 if __name__ == "__main__":

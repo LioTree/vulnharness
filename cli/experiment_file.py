@@ -8,17 +8,22 @@ accepted here.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 from typing import Any
 
-from cli.experiment import CAPACITY_SCHEMA, SCHEMA, ExperimentError, models_document, pin_mcp
+from cli.experiment import (
+    CAPACITY_SCHEMA, SCHEMA, STRICT_SCHEMA, STRICT_MODEL, ExperimentError,
+    model_capacity, models_document, pin_mcp, strict_models_document,
+)
 
 FILE_SCHEMA = "vulnharness.experiment-file/v1"
 CAPACITY_FILE_SCHEMA = "vulnharness.experiment-file/v2"
+STRICT_FILE_SCHEMA = "vulnharness.experiment-file/v3"
 _TOKEN = re.compile(r"^[A-Za-z0-9._-]+$")
 _ROOT_KEYS = {
     "schema",
@@ -47,6 +52,8 @@ class ExperimentFile:
 
     @property
     def condition_schema(self) -> str:
+        if self.schema == STRICT_FILE_SCHEMA:
+            return STRICT_SCHEMA
         return CAPACITY_SCHEMA if self.schema == CAPACITY_FILE_SCHEMA else SCHEMA
 
 
@@ -235,6 +242,133 @@ def _provider_transport(raw: Any, models: dict[str, Any]) -> dict[str, dict[str,
     return result
 
 
+def _strict_models(raw: Any) -> dict[str, Any]:
+    """Parse v5 model slots. Provider identity is parsed separately from providers."""
+    data = _object(raw, "models")
+    _keys(data, required={"main"}, optional={"roles"}, label="models")
+    main = _object(data["main"], "models.main")
+    _keys(main, required={"model", "effort", "capacity"}, label="models.main")
+    model = _text(main["model"], "models.main.model")
+    if not STRICT_MODEL.fullmatch(model):
+        raise ExperimentError("models.main.model has an unsupported model character")
+    parsed_main = {
+        "model": model,
+        "effort": _text(main["effort"], "models.main.effort"),
+        "capacity": model_capacity(main["capacity"], "models.main"),
+    }
+    raw_roles = data.get("roles", {})
+    roles_obj = _object(raw_roles, "models.roles")
+    if set(roles_obj) - {"subagent"}:
+        raise ExperimentError("experiment files support only the single 'subagent' model/effort role")
+    roles: dict[str, Any] = {}
+    if "subagent" in roles_obj:
+        role = _object(roles_obj["subagent"], "models.roles.subagent")
+        _keys(role, required={"model", "effort", "required", "capacity"}, label="models.roles.subagent")
+        if role["required"] is not True:
+            raise ExperimentError("models.roles.subagent.required must be true")
+        role_model = _text(role["model"], "models.roles.subagent.model")
+        if not STRICT_MODEL.fullmatch(role_model):
+            raise ExperimentError("models.roles.subagent.model has an unsupported model character")
+        roles["subagent"] = {
+            "model": role_model,
+            "effort": _text(role["effort"], "models.roles.subagent.effort"),
+            "required": True,
+            "capacity": model_capacity(role["capacity"], "models.roles.subagent"),
+        }
+    return {"main": parsed_main, "roles": roles}
+
+
+def _public_https_url(raw: Any, label: str) -> str:
+    """Validate a declared upstream endpoint; no DNS or IP equivalence."""
+    text = _text(raw, label)
+    try:
+        parsed = urlsplit(text)
+        port = parsed.port
+    except ValueError as exc:
+        raise ExperimentError(f"{label} is not a valid URL") from exc
+    host = parsed.hostname
+    if (
+        parsed.scheme != "https"
+        or not host
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or any(char.isspace() for char in text)
+    ):
+        raise ExperimentError(
+            f"{label} must be an https URL without credentials, query, or fragment"
+        )
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        raise ExperimentError(f"{label} must use a public DNS hostname, not an IP address")
+    normalized_host = host.lower().rstrip(".")
+    if (
+        not re.fullmatch(r"[a-z0-9.-]+", normalized_host)
+        or "." not in normalized_host
+        or normalized_host == "localhost"
+        or normalized_host.endswith((".localhost", ".local", ".internal"))
+    ):
+        raise ExperimentError(f"{label} must use a public DNS hostname")
+    netloc = normalized_host if port in (None, 443) else f"{normalized_host}:{port}"
+    path = parsed.path or ""
+    if path.endswith("/"):
+        path = path[:-1]
+    return urlunsplit(("https", netloc, path, "", ""))
+
+
+def _strict_provider_transport(raw: Any) -> dict[str, dict[str, Any]]:
+    data = _object(raw, "providers")
+    if len(data) != 1:
+        raise ExperimentError("experiment-file/v3 requires exactly one provider entry")
+    alias, raw_entry = next(iter(data.items()))
+    if not isinstance(alias, str) or not _TOKEN.fullmatch(alias):
+        raise ExperimentError(f"invalid provider name: {alias!r}")
+    entry = _object(raw_entry, f"providers.{alias}")
+    _keys(entry, required={"base_url", "wire", "upstream_base_url"}, optional={"gateway"}, label=f"providers.{alias}")
+    base_url = _text(entry["base_url"], f"providers.{alias}.base_url")
+    try:
+        parsed = urlsplit(base_url)
+        parsed.port
+    except ValueError as exc:
+        raise ExperimentError(f"providers.{alias}.base_url is not a valid URL") from exc
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or parsed.username
+        or parsed.password
+        or parsed.query
+        or parsed.fragment
+        or any(char.isspace() for char in base_url)
+    ):
+        raise ExperimentError(
+            f"providers.{alias}.base_url must be an http(s) URL without credentials, query, or fragment"
+        )
+    wire = _text(entry["wire"], f"providers.{alias}.wire")
+    if wire != "responses":
+        raise ExperimentError(
+            f"provider wire {wire!r} is unsupported by the adapters; expected 'responses'"
+        )
+    result: dict[str, Any] = {
+        "base_url": base_url,
+        "wire": wire,
+        "upstream_base_url": _public_https_url(
+            entry["upstream_base_url"], f"providers.{alias}.upstream_base_url"
+        ),
+    }
+    if "gateway" in entry:
+        gateway = _object(entry["gateway"], f"providers.{alias}.gateway")
+        _keys(gateway, required={"name", "version"}, label=f"providers.{alias}.gateway")
+        result["gateway"] = {
+            key: _text(gateway[key], f"providers.{alias}.gateway.{key}")
+            for key in ("name", "version")
+        }
+    return {alias: result}
+
+
 def _mcp(raw: Any, *, base: Path) -> dict[str, Any]:
     data = _object(raw, "mcp")
     _keys(data, required=set(), optional={"servers"}, label="mcp")
@@ -276,14 +410,26 @@ def load_experiment_file(path: Path) -> ExperimentFile:
         raise ExperimentError(f"experiment file must be UTF-8 JSON: {source}") from exc
     data = _object(data, "experiment file")
     _keys(data, required=_ROOT_KEYS, optional={"environment"}, label="experiment file")
-    if data["schema"] not in (FILE_SCHEMA, CAPACITY_FILE_SCHEMA):
+    if data["schema"] not in (FILE_SCHEMA, CAPACITY_FILE_SCHEMA, STRICT_FILE_SCHEMA):
         raise ExperimentError(
-            f"experiment file schema must be {FILE_SCHEMA!r} or {CAPACITY_FILE_SCHEMA!r}; got {data['schema']!r}"
+            "experiment file schema must be "
+            f"{FILE_SCHEMA!r}, {CAPACITY_FILE_SCHEMA!r}, or {STRICT_FILE_SCHEMA!r}; "
+            f"got {data['schema']!r}"
         )
     image = _text(data["image"], "image")
     if "\n" in image or "\r" in image:
         raise ExperimentError("image must be a single-line local image tag")
-    models = _models(data["models"], capacity_required=data["schema"] == CAPACITY_FILE_SCHEMA)
+    if data["schema"] == STRICT_FILE_SCHEMA:
+        slots = _strict_models(data["models"])
+        providers = _strict_provider_transport(data["providers"])
+        alias, transport = next(iter(providers.items()))
+        models = strict_models_document(
+            slots["main"]["model"], slots["main"]["effort"], slots["roles"],
+            main_capacity=slots["main"]["capacity"], provider=transport,
+        )
+    else:
+        models = _models(data["models"], capacity_required=data["schema"] == CAPACITY_FILE_SCHEMA)
+        providers = _provider_transport(data["providers"], models)
     prompt_path = _relative_file(data["prompt_file"], base=source.parent, label="prompt_file")
     try:
         prompt = prompt_path.read_bytes().decode("utf-8")
@@ -296,7 +442,6 @@ def load_experiment_file(path: Path) -> ExperimentFile:
     if len(skills) != len(set(skills)):
         raise ExperimentError("skills entries must be unique")
     mcp = _mcp(data["mcp"], base=source.parent)
-    providers = _provider_transport(data["providers"], models)
     environment = _object(data.get("environment", {}), "environment")
     _keys(environment, required=set(), optional={"runtime", "extra_hosts", "mounts"}, label="environment")
     if "runtime" in environment:

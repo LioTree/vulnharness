@@ -7,8 +7,8 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from cli.experiment import CAPACITY_SCHEMA, SCHEMA, ExperimentError, canonical_json, condition_id_v2
-from cli.experiment_file import CAPACITY_FILE_SCHEMA, FILE_SCHEMA, load_experiment_file
+from cli.experiment import CAPACITY_SCHEMA, SCHEMA, STRICT_SCHEMA, ExperimentError, canonical_json, condition_bodies_v2, condition_id_v2
+from cli.experiment_file import CAPACITY_FILE_SCHEMA, FILE_SCHEMA, STRICT_FILE_SCHEMA, load_experiment_file
 from cli.launch import stage_mcp, v2_files
 from cli.mcp_sources import prepare_sources
 
@@ -328,6 +328,14 @@ class ExperimentFileTest(unittest.TestCase):
         self.assertEqual(loaded.condition_schema, CAPACITY_SCHEMA)
         self.assertEqual(loaded.models["main"]["capacity"], loaded.models["roles"]["subagent"]["capacity"])
 
+    def test_shipped_strict_example_is_v3_and_compiles_to_v5(self) -> None:
+        example = Path(__file__).resolve().parents[2] / "docs" / "examples" / "experiment-strict.json"
+        loaded = load_experiment_file(example)
+        self.assertEqual(loaded.schema, STRICT_FILE_SCHEMA)
+        self.assertEqual(loaded.condition_schema, STRICT_SCHEMA)
+        self.assertEqual(loaded.models["provider"]["upstream_base_url"], "https://api.x.ai/v1")
+        self.assertEqual(loaded.models["main"]["model"], "grok-4.6")
+
     def test_shipped_example_is_valid_and_keeps_probe_pin(self) -> None:
         example = Path(__file__).resolve().parents[2] / "docs" / "examples" / "experiment.json"
         loaded = load_experiment_file(example)
@@ -340,3 +348,95 @@ class ExperimentFileTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def strict_document(root: Path) -> dict:
+    (root / "prompt.md").write_text("Review the read-only target.\n", encoding="utf-8")
+    return {
+        "schema": STRICT_FILE_SCHEMA,
+        "image": "vulnharness-codex:0.145.0-v5",
+        "models": {
+            "main": {"model": "grok-4.6", "effort": "xhigh", "capacity": {"context_tokens": 128000}},
+            "roles": {
+                "subagent": {
+                    "model": "grok-4.6",
+                    "effort": "xhigh",
+                    "required": True,
+                    "capacity": {"context_tokens": 128000},
+                }
+            },
+        },
+        "prompt_file": "prompt.md",
+        "skills": [],
+        "mcp": {"servers": []},
+        "providers": {
+            "grok-oauth": {
+                "base_url": "http://grok-oauth:8317/v1",
+                "wire": "responses",
+                "upstream_base_url": "https://api.x.ai/v1",
+                "gateway": {"name": "grok-oauth", "version": "v8.0.12"},
+            }
+        },
+    }
+
+
+class StrictV5ExperimentFileTest(unittest.TestCase):
+    def compiled(self, root: Path, data: dict):
+        path = root / "experiment.json"
+        write_document(path, data)
+        loaded = load_experiment_file(path)
+        files = condition_bodies_v2(
+            image=loaded.image, models=loaded.models, prompt=loaded.prompt,
+            skills="", mcp=loaded.mcp, schema=loaded.condition_schema,
+        )
+        return loaded, files, condition_id_v2(files)
+
+    def test_alias_dial_and_gateway_are_not_condition_identity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = strict_document(root)
+            original, files, identity = self.compiled(root, data)
+            self.assertEqual(original.condition_schema, STRICT_SCHEMA)
+            self.assertNotIn("grok-oauth", files["models"])
+            self.assertIn("https://api.x.ai/v1", files["models"])
+            data["providers"]["grok-oauth"]["base_url"] = "http://other-gateway:9000/v1"
+            data["providers"]["grok-oauth"]["gateway"]["version"] = "v9"
+            data["providers"] = {"renamed-route": data["providers"].pop("grok-oauth")}
+            _, _, changed = self.compiled(root, data)
+            self.assertEqual(identity, changed)
+            data["providers"]["renamed-route"]["upstream_base_url"] = "https://api.deepseek.com/v1"
+            _, _, changed = self.compiled(root, data)
+            self.assertNotEqual(identity, changed)
+
+    def test_v5_requires_public_https_upstream_and_exactly_one_provider(self):
+        invalid = (
+            "http://api.x.ai/v1",
+            "https://localhost/v1",
+            "https://gateway/v1",
+            "https://127.0.0.1/v1",
+            "https://api.x.ai/v1?token=x",
+            "https://api.x.ai/v1#fragment",
+        )
+        for upstream in invalid:
+            with self.subTest(upstream=upstream), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                data = strict_document(root)
+                data["providers"]["grok-oauth"]["upstream_base_url"] = upstream
+                with self.assertRaisesRegex(ExperimentError, "upstream_base_url"):
+                    self.compiled(root, data)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = strict_document(root)
+            data["providers"]["second"] = dict(data["providers"]["grok-oauth"])
+            with self.assertRaisesRegex(ExperimentError, "exactly one provider"):
+                self.compiled(root, data)
+
+    def test_v5_model_names_can_contain_slash_and_colon(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = strict_document(root)
+            data["models"]["main"]["model"] = "openrouter/deepseek:v3"
+            data["models"]["roles"]["subagent"]["model"] = "openrouter/deepseek:v3"
+            loaded, files, _ = self.compiled(root, data)
+            self.assertEqual(loaded.models["main"]["model"], "openrouter/deepseek:v3")
+            self.assertIn("openrouter/deepseek:v3", files["models"])

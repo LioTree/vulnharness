@@ -11,13 +11,15 @@ from typing import Any
 LEGACY_SCHEMA = "vulnharness.experiment/v2"
 SCHEMA = "vulnharness.experiment/v3"  # CLI and experiment-file/v1 default.
 CAPACITY_SCHEMA = "vulnharness.experiment/v4"
-CURRENT_SCHEMAS = frozenset({SCHEMA, CAPACITY_SCHEMA})
-SAVED_SCHEMAS = frozenset({LEGACY_SCHEMA, SCHEMA, CAPACITY_SCHEMA})
+STRICT_SCHEMA = "vulnharness.experiment/v5"
+CURRENT_SCHEMAS = frozenset({SCHEMA, CAPACITY_SCHEMA, STRICT_SCHEMA})
+SAVED_SCHEMAS = frozenset({LEGACY_SCHEMA, SCHEMA, CAPACITY_SCHEMA, STRICT_SCHEMA})
 V2_FILES = ("schema", "image", "models", "prompt.md", "skills", "mcp")
 # Harness-native system prompts and tool implementations are not independently
 # alignable across Pi, Codex, and OpenCode, so they are not a condition factor.
 BEHAVIOR_FACTOR = "image-native-not-a-condition-factor"
 TOKEN = re.compile(r"^[A-Za-z0-9._-]+$")
+STRICT_MODEL = re.compile(r"^[A-Za-z0-9._:/@+-]+$")
 EFFORT = re.compile(r"^[A-Za-z0-9._-]+$")
 MUTABLE_COMMANDS = frozenset({"npx", "npm", "bunx", "pnpm", "yarn", "pnpx"})
 MCP_LOG_ENV = "VULNHARNESS_MCP_LOG"
@@ -208,6 +210,142 @@ def derive_v4_models(
             }
     return models_document(
         main_id, effort, roles, main_capacity=inherit(main_id), capacity_required=True,
+    )
+
+
+def _strict_model(value: Any, label: str) -> str:
+    text = str(value)
+    if not text or text != text.strip() or any(ord(char) < 32 or ord(char) == 127 for char in text):
+        raise ExperimentError(f"{label} must be a non-empty model name")
+    if not STRICT_MODEL.fullmatch(text):
+        raise ExperimentError(f"{label} has an unsupported model character")
+    return text
+
+
+def strict_models_document(
+    main_model: str,
+    main_effort: str,
+    roles: dict[str, Any] | None,
+    *,
+    main_capacity: Any,
+    provider: dict[str, str],
+) -> dict[str, Any]:
+    """v5 model identity: declared upstream provider + model/effort/context.
+
+    The local route alias and the dial URL are execution transport, not
+    condition identity, and are deliberately absent here.
+    """
+    provider_document = {
+        "upstream_base_url": str(provider.get("upstream_base_url") or ""),
+        "wire": str(provider.get("wire") or ""),
+    }
+    if set(provider_document) != {"upstream_base_url", "wire"} or not all(provider_document.values()):
+        raise ExperimentError("v5 provider requires upstream_base_url and wire")
+    document: dict[str, Any] = {
+        "provider": provider_document,
+        "main": {
+            "model": _strict_model(main_model, "main model"),
+            "effort": _effort(main_effort, "main"),
+            "capacity": model_capacity(main_capacity, "main"),
+        },
+        "roles": {},
+    }
+    capacities = {document["main"]["model"]: document["main"]["capacity"]}
+    for name in sorted((roles or {})):
+        if not TOKEN.match(name):
+            raise ExperimentError(f"role name must be a token: {name!r}")
+        if name != "subagent":
+            raise ExperimentError("experiment/v5 supports only the subagent role")
+        raw = roles[name]
+        if not isinstance(raw, dict):
+            raise ExperimentError(f"role {name} must be an object")
+        allowed = {"model", "effort", "required", "capacity"}
+        if set(raw) - allowed:
+            raise ExperimentError(f"role {name} has unsupported keys: {', '.join(sorted(set(raw) - allowed))}")
+        if raw.get("required") is not True:
+            raise ExperimentError("experiment/v5 subagent.required must be true")
+        slot = {
+            "model": _strict_model(raw.get("model") or "", f"role {name}"),
+            "effort": _effort(str(raw.get("effort") or ""), f"role {name}"),
+            "required": True,
+            "capacity": model_capacity(raw.get("capacity"), f"role {name}"),
+        }
+        previous = capacities.get(slot["model"])
+        if previous is not None and previous != slot["capacity"]:
+            raise ExperimentError(f"conflicting capacity for model {slot['model']}")
+        capacities[slot["model"]] = slot["capacity"]
+        document["roles"][name] = slot
+    return document
+
+
+def _strict_capacity_index(models: dict[str, Any]) -> dict[str, dict[str, int]]:
+    provider = models.get("provider") if isinstance(models, dict) else None
+    if not isinstance(provider, dict) or provider.get("wire") != "responses":
+        raise ExperimentError("saved v5 models are missing the provider contract")
+    main = models.get("main")
+    if not isinstance(main, dict):
+        raise ExperimentError("saved v5 models are missing main")
+    slots = [("main", main), *((models.get("roles") or {}).items())]
+    found: dict[str, dict[str, int]] = {}
+    for label, slot in slots:
+        if not isinstance(slot, dict):
+            raise ExperimentError(f"saved v5 {label} must be an object")
+        model = _strict_model(slot.get("model") or "", f"saved v5 {label}")
+        capacity = model_capacity(slot.get("capacity"), label)
+        previous = found.get(model)
+        if previous is not None and previous != capacity:
+            raise ExperimentError(f"conflicting capacity for model {model}")
+        found[model] = capacity
+    return found
+
+
+def derive_v5_models(
+    snapshot_models: dict[str, Any],
+    *,
+    model: str,
+    effort: str,
+    role_specs: list[str] | None,
+) -> dict[str, Any]:
+    """Keep v5 provider identity and inherit windows by exact model name."""
+    found = _strict_capacity_index(snapshot_models)
+    provider = snapshot_models.get("provider")
+    if not isinstance(provider, dict):
+        raise ExperimentError("saved v5 models are missing provider identity")
+
+    def inherit(name: str) -> dict[str, int]:
+        if name not in found:
+            raise ExperimentError(
+                f"model {name} has no declared context window in this v5 run; "
+                "pass an experiment-file instead of guessing a window"
+            )
+        return found[name]
+
+    main_model = _strict_model(model, "main model")
+    if role_specs is None:
+        roles: dict[str, Any] = {}
+        for name, role in (snapshot_models.get("roles") or {}).items():
+            role_model = _strict_model(role.get("model") or "", f"role {name}")
+            roles[str(name)] = {
+                "model": role_model,
+                "effort": role.get("effort"),
+                "required": True,
+                "capacity": inherit(role_model),
+            }
+    else:
+        roles = {}
+        for spec in role_specs:
+            name, parsed = parse_role(spec)
+            if name in roles:
+                raise ExperimentError(f"duplicate role {name}")
+            role_model = _strict_model(parsed["id"], f"role {name}")
+            roles[name] = {
+                "model": role_model,
+                "effort": parsed["effort"],
+                "required": True,
+                "capacity": inherit(role_model),
+            }
+    return strict_models_document(
+        main_model, effort, roles, main_capacity=inherit(main_model), provider=provider,
     )
 
 
