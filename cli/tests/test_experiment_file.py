@@ -425,6 +425,9 @@ class StrictV5ExperimentFileTest(unittest.TestCase):
             "https://a..example.com/v1",
             "https://-bad.example.com/v1",
             "https://api.x.ai:0/v1",
+            "https://@api.x.ai/v1",
+            "https://api.x.ai/v1?",
+            "https://api.x.ai/v1#",
         )
         for upstream in invalid:
             with self.subTest(upstream=upstream), tempfile.TemporaryDirectory() as tmp:
@@ -438,6 +441,18 @@ class StrictV5ExperimentFileTest(unittest.TestCase):
             data = strict_document(root)
             data["providers"]["second"] = dict(data["providers"]["grok-oauth"])
             with self.assertRaisesRegex(ExperimentError, "exactly one provider"):
+                self.compiled(root, data)
+
+    def test_v5_upstream_normalization_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = strict_document(root)
+            data["providers"]["grok-oauth"]["upstream_base_url"] = "https://API.X.AI:443/v1//"
+            loaded, files, _ = self.compiled(root, data)
+            self.assertEqual(loaded.models["provider"]["upstream_base_url"], "https://api.x.ai/v1")
+            self.assertIn("https://api.x.ai/v1", files["models"])
+            with self.assertRaisesRegex(ExperimentError, "dot segments"):
+                data["providers"]["grok-oauth"]["upstream_base_url"] = "https://api.x.ai/v1/../v2"
                 self.compiled(root, data)
 
     def test_v5_model_names_can_contain_slash_and_colon(self):

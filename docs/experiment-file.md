@@ -123,8 +123,17 @@ A gateway that hides the upstream cannot make a formal v5 run with a guessed
 URL. Local/private model endpoints are outside the v5 contract.
 
 `upstream_base_url` normalization is syntactic only: lowercase scheme/host,
-drop a default `:443`, strip one trailing slash, and preserve path case. DNS
-resolution, IP/name equivalence, and CDN aliasing are deliberately not applied.
+drop a default `:443`, strip repeated trailing slashes, and preserve path case.
+DNS resolution, IP/name equivalence, and CDN aliasing are deliberately not
+applied. Dot path segments, userinfo, query strings, fragments and control
+characters are rejected.
+
+The v5 supported subset is Pi and Codex. The pinned OpenCode adapter uses
+`@ai-sdk/openai-compatible`, which sends chat-completions; it refuses v5 rather
+than hashing `wire: responses` for a different request protocol. Pi also cannot
+represent a colon in a differing required child model name, so that combination
+fails closed. These are explicit supported-subset limits, not claims of universal
+harness parity.
 
 ### Explicit model context (input v2 / condition v4)
 

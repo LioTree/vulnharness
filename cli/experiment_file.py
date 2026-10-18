@@ -279,7 +279,7 @@ def _strict_models(raw: Any) -> dict[str, Any]:
 
 _PRIVATE_SUFFIXES = (
     "localhost", "local", "internal", "lan", "corp", "home.arpa",
-    "test", "example", "invalid", "onion",
+    "test", "example", "invalid", "onion", "arpa", "alt", "intranet", "localdomain",
 )
 
 
@@ -316,10 +316,10 @@ def _public_https_url(raw: Any, label: str) -> str:
     if (
         parsed.scheme != "https"
         or not host
-        or parsed.username
-        or parsed.password
-        or parsed.query
-        or parsed.fragment
+        or parsed.username is not None
+        or parsed.password is not None
+        or "?" in text
+        or "#" in text
         or any(char.isspace() for char in text)
         or port == 0
     ):
@@ -330,9 +330,9 @@ def _public_https_url(raw: Any, label: str) -> str:
     if not _public_host(normalized_host):
         raise ExperimentError(f"{label} must use a public DNS hostname")
     netloc = normalized_host if port in (None, 443) else f"{normalized_host}:{port}"
-    path = parsed.path or ""
-    if path.endswith("/"):
-        path = path[:-1]
+    path = (parsed.path or "").rstrip("/")
+    if any(segment in {".", ".."} for segment in path.split("/")):
+        raise ExperimentError(f"{label} path must not contain dot segments")
     return urlunsplit(("https", netloc, path, "", ""))
 
 
