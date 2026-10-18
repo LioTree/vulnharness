@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import tempfile
 import unittest
+from contextlib import redirect_stderr
 from pathlib import Path
 from unittest.mock import patch
 
@@ -243,14 +245,333 @@ class ExperimentFileCliTest(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "run environment changed"):
                 self.run_up(home, target, config, "--run-id", "one", "--refresh-environment")
 
+    def test_v2_file_prepares_v4_and_cli_resume_preserves_capacity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, config, _ = create_fixture(Path(tmp))
+            document = json.loads(config.read_text())
+            document["schema"] = "vulnharness.experiment-file/v2"
+            capacity = {"context_tokens": 1000000}
+            document["models"]["main"]["capacity"] = capacity
+            document["models"]["roles"] = {"subagent": {"id": "grok-oauth/grok-4.7",
+                "effort": "high", "required": True, "capacity": capacity}}
+            write_input(config, document)
+            self.assertEqual(self.run_up(home, target, config, "--run-id", "one"), 0)
+            buckets = json.loads((home / "index.json").read_text())["runs"].values()
+            record = next(item for bucket in buckets for item in bucket.values() if item["run_id"] == "one")
+            run = Path(record["run_dir"])
+            engine = Path(record["engine_dir"]) / "experiment.json"
+            original = engine.read_bytes()
+            self.assertEqual(json.loads(original)["schema"], "vulnharness.experiment/v4")
+            self.assertEqual(json.loads(original)["models"]["main"]["capacity"], capacity)
+            self.assertEqual((run.parent.parent / "schema").read_text(), "vulnharness.experiment/v4\n")
+            self.assertEqual(json.loads((run / "provenance.json").read_text())["experiment_input"]["schema"], document["schema"])
+            with patch("cli.main.read_manifest", return_value=V2_MANIFEST), patch("cli.main.image_digest", return_value="sha256:unit-test"), patch("cli.main.run_container_names", return_value=[]):
+                self.assertEqual(main(["up", "--home", str(home), "--target", str(target), "--run-id", "one", "--no-start"]), 0)
+            self.assertEqual(engine.read_bytes(), original)
+            document["models"]["main"]["capacity"]["context_tokens"] += 1
+            write_input(config, document)
+            self.assertEqual(self.run_up(home, target, config, "--new", "--run-id", "two"), 0)
+            buckets = json.loads((home / "index.json").read_text())["runs"].values()
+            second = next(item for bucket in buckets for item in bucket.values() if item["run_id"] == "two")
+            self.assertNotEqual(second["condition"], record["condition"])
+            self.assertEqual(engine.read_bytes(), original)
+
     def test_whitespace_changes_and_cli_resume_use_same_effective_config(self):
         with tempfile.TemporaryDirectory() as tmp:
             home, target, config, _ = create_fixture(Path(tmp))
             self.assertEqual(self.run_up(home, target, config, "--run-id", "one"), 0)
+            buckets = json.loads((home / "index.json").read_text())["runs"].values()
+            record = next(item for bucket in buckets for item in bucket.values() if item["run_id"] == "one")
+            self.assertEqual((Path(record["run_dir"]).parent.parent / "schema").read_text(), "vulnharness.experiment/v3\n")
             config.write_text(json.dumps(json.loads(config.read_text()), separators=(",", ":")))
             self.assertEqual(self.run_up(home, target, config, "--run-id", "one"), 0)
             with patch("cli.main.read_manifest", return_value=V2_MANIFEST), patch("cli.main.image_digest", return_value="sha256:unit-test"), patch("cli.main.run_container_names", return_value=[]):
                 self.assertEqual(main(["up", "--home", str(home), "--target", str(target), "--run-id", "one", "--no-start"]), 0)
+
+
+def run_record(home: Path, run_id: str) -> dict:
+    buckets = json.loads((home / "index.json").read_text())["runs"].values()
+    return next(item for bucket in buckets for item in bucket.values() if item["run_id"] == run_id)
+
+
+def write_v4(config: Path, *, capacity: int = 500000, main_effort: str = "xhigh",
+             child_effort: str = "high", child_capacity: int | None = None) -> None:
+    document = json.loads(config.read_text())
+    document["schema"] = "vulnharness.experiment-file/v2"
+    window = {"context_tokens": capacity}
+    child_window = {"context_tokens": capacity if child_capacity is None else child_capacity}
+    document["models"] = {
+        "main": {"id": "grok-oauth/grok-4.7", "effort": main_effort, "capacity": window},
+        "roles": {"subagent": {"id": "grok-oauth/grok-4.7", "effort": child_effort, "required": True, "capacity": child_window}},
+    }
+    write_input(config, document)
+
+
+class V4CliDerivationTest(ExperimentFileCliTest):
+    def run_cli(self, home: Path, target: Path, *extra: str) -> int:
+        with (
+            patch("cli.main.read_manifest", return_value=V2_MANIFEST),
+            patch("cli.main.image_digest", return_value="sha256:unit-test"),
+            patch("cli.main.run_container_names", return_value=[]),
+        ):
+            return main(["up", "--home", str(home), "--target", str(target), "--no-start", *extra])
+
+    def prepare(self, root: Path, **kwargs) -> tuple[Path, Path, Path]:
+        home, target, config, _ = create_fixture(root)
+        write_v4(config, **kwargs)
+        self.assertEqual(self.run_up(home, target, config, "--run-id", "one"), 0)
+        return home, target, config
+
+    def models_of(self, home: Path, run_id: str) -> tuple[dict, dict, str]:
+        record = run_record(home, run_id)
+        run = Path(record["run_dir"])
+        saved = json.loads((Path(record["engine_dir"]) / "experiment.json").read_text())
+        condition = json.loads((run.parent.parent / "models").read_text())
+        schema = (run.parent.parent / "schema").read_text()
+        return saved, condition, schema
+
+    def test_effort_only_derivation_keeps_500000(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, _ = self.prepare(Path(tmp))
+            original = run_record(home, "one")
+            original_bytes = (Path(original["engine_dir"]) / "experiment.json").read_bytes()
+            self.assertEqual(self.run_cli(home, target, "--new", "--run-id", "effort", "--effort", "low"), 0)
+            saved, condition, schema = self.models_of(home, "effort")
+            self.assertEqual(schema, "vulnharness.experiment/v4\n")
+            self.assertEqual(saved["schema"], "vulnharness.experiment/v4")
+            self.assertEqual(saved["models"]["main"]["effort"], "low")
+            self.assertEqual(saved["models"]["roles"]["subagent"]["effort"], "high")
+            self.assertEqual(saved["models"]["main"]["capacity"], {"context_tokens": 500000})
+            self.assertEqual(saved["models"]["roles"]["subagent"]["capacity"], {"context_tokens": 500000})
+            self.assertEqual(condition, saved["models"])
+            self.assertNotEqual(run_record(home, "effort")["condition"], original["condition"])
+            self.assertEqual((Path(original["engine_dir"]) / "experiment.json").read_bytes(), original_bytes)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, _ = self.prepare(Path(tmp))
+            self.assertEqual(self.run_cli(home, target, "--new", "--run-id", "think", "--thinking", "low"), 0)
+            saved, _, schema = self.models_of(home, "think")
+            self.assertEqual(schema, "vulnharness.experiment/v4\n")
+            self.assertEqual(saved["models"]["main"]["capacity"]["context_tokens"], 500000)
+            self.assertEqual(saved["models"]["main"]["effort"], "low")
+
+    def test_whitespace_flags_do_not_drop_capacity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, _ = self.prepare(Path(tmp))
+            original = run_record(home, "one")
+            for flag, value, run_id in (("--model", " ", "blank-model"), ("--effort", " ", "blank-effort"),
+                                        ("--thinking", " ", "blank-thinking"), ("--role", " ", "blank-role")):
+                with self.subTest(flag=flag):
+                    self.assertEqual(self.run_cli(home, target, "--new", "--run-id", run_id, flag, value), 0)
+                    saved, condition, schema = self.models_of(home, run_id)
+                    self.assertEqual(schema, "vulnharness.experiment/v4\n")
+                    self.assertEqual(saved["models"]["main"]["id"], "grok-oauth/grok-4.7")
+                    self.assertEqual(saved["models"]["main"]["effort"], "xhigh")
+                    self.assertEqual(saved["models"]["main"]["capacity"], {"context_tokens": 500000})
+                    self.assertEqual(condition["roles"]["subagent"]["capacity"], {"context_tokens": 500000})
+                    self.assertEqual(run_record(home, run_id)["condition"], original["condition"])
+
+    def test_task_change_keeps_v4_capacity(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, _ = self.prepare(Path(tmp))
+            original = run_record(home, "one")
+            before = {
+                name: (Path(original["run_dir"]).parent.parent / name).read_bytes()
+                for name in ("schema", "image", "models", "skills", "mcp")
+            }
+            self.assertEqual(self.run_cli(home, target, "--new", "--run-id", "task", "--task", "different prompt"), 0)
+            record = run_record(home, "task")
+            task_dir = Path(record["run_dir"]).parent.parent
+            self.assertEqual(task_dir.joinpath("schema").read_bytes(), before["schema"])
+            self.assertEqual(task_dir.joinpath("models").read_bytes(), before["models"])
+            self.assertNotEqual(task_dir.joinpath("prompt.md").read_text(), (Path(original["run_dir"]).parent.parent / "prompt.md").read_text())
+            self.assertEqual(json.loads(task_dir.joinpath("models").read_text())["main"]["capacity"], {"context_tokens": 500000})
+            self.assertNotEqual(record["condition"], original["condition"])
+
+    def test_role_inherits_same_id_and_unknown_model_requires_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, _ = self.prepare(Path(tmp))
+            self.assertEqual(
+                self.run_cli(home, target, "--new", "--run-id", "role", "--role", "subagent=grok-oauth/grok-4.7:low"),
+                0,
+            )
+            saved, _, schema = self.models_of(home, "role")
+            self.assertEqual(schema, "vulnharness.experiment/v4\n")
+            self.assertEqual(saved["models"]["main"]["capacity"], {"context_tokens": 500000})
+            self.assertEqual(saved["models"]["roles"]["subagent"]["capacity"], {"context_tokens": 500000})
+            self.assertEqual(saved["models"]["roles"]["subagent"]["effort"], "low")
+            self.assertEqual(saved["models"]["main"]["effort"], "xhigh")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, _ = self.prepare(Path(tmp))
+            before = (home / "index.json").read_bytes()
+            with self.assertRaisesRegex(SystemExit, "no declared context window.*experiment-file"):
+                self.run_cli(home, target, "--new", "--run-id", "missing", "--model", "grok-oauth/grok-unknown")
+            self.assertEqual((home / "index.json").read_bytes(), before)
+
+    def test_v4_role_flags_cannot_author_unsupported_slots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, _ = self.prepare(Path(tmp))
+            before = (home / "index.json").read_bytes()
+            with self.assertRaisesRegex(SystemExit, "only the subagent role"):
+                self.run_cli(home, target, "--new", "--run-id", "unsupported", "--role", "reviewer=grok-oauth/grok-4.7:low")
+            self.assertEqual((home / "index.json").read_bytes(), before)
+
+    def test_same_id_capacity_conflict_fails_closed(self) -> None:
+        from cli.experiment import ExperimentError, canonical_json, condition_id_v2, derive_v4_models, read_condition_v2
+
+        conflicted = {
+            "main": {"id": "grok-oauth/grok-4.7", "effort": "xhigh", "capacity": {"context_tokens": 500000}},
+            "roles": {"subagent": {"id": "grok-oauth/grok-4.7", "effort": "high", "required": True, "capacity": {"context_tokens": 1}}},
+        }
+        with self.assertRaisesRegex(ExperimentError, "conflicting capacity for model grok-oauth/grok-4.7"):
+            derive_v4_models(conflicted, model="grok-oauth/grok-4.7", effort="low", role_specs=None)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, target, config, _ = create_fixture(root)
+            write_v4(config, child_capacity=1)
+            buf = io.StringIO()
+            with redirect_stderr(buf):
+                rc = self.run_up(home, target, config, "--run-id", "conflict")
+            self.assertEqual(rc, 2)
+            self.assertIn("conflicting capacity", buf.getvalue())
+            self.assertFalse((home / "index.json").exists())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, _ = self.prepare(Path(tmp))
+            record = run_record(home, "one")
+            run = Path(record["run_dir"])
+            task = run.parent.parent
+            engine = Path(record["engine_dir"]) / "experiment.json"
+            saved = json.loads(engine.read_text())
+            saved["models"] = conflicted
+            engine.write_text(json.dumps(saved, indent=2) + "\n")
+            files = read_condition_v2(task)
+            files["models"] = canonical_json(conflicted)
+            new_task = task.parent / condition_id_v2(files)
+            task.rename(new_task)
+            run = new_task / "runs" / run.name
+            for path, key in ((run / "provenance.json", "condition_schema"), (run / "experiment-public.json", "schema")):
+                data = json.loads(path.read_text())
+                data["models"] = conflicted
+                data[key] = saved["schema"]
+                if key == "schema":
+                    data["image"] = saved["image"]
+                path.write_text(json.dumps(data, indent=2) + "\n")
+            index = json.loads((home / "index.json").read_text())
+            tid = next(iter(index["runs"]))
+            index["runs"][tid]["one"]["run_dir"] = str(run)
+            index["runs"][tid]["one"]["condition"] = new_task.name
+            index["targets"][tid]["last_run_dir"] = str(run)
+            (home / "index.json").write_text(json.dumps(index, indent=2) + "\n")
+            for name, body in files.items():
+                (new_task / name).write_text(body)
+            before = (home / "index.json").read_bytes()
+            with self.assertRaisesRegex(SystemExit, "conflicting capacity for model grok-oauth/grok-4.7"):
+                self.run_cli(home, target, "--new", "--run-id", "again", "--effort", "low")
+            self.assertEqual((home / "index.json").read_bytes(), before)
+
+    def test_named_run_unchanged_after_effort_sibling(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, _ = self.prepare(Path(tmp))
+            record = run_record(home, "one")
+            engine = Path(record["engine_dir"])
+            run = Path(record["run_dir"])
+            watched = [
+                engine / "experiment.json",
+                run / "provenance.json",
+                run / "experiment-public.json",
+                *(run.parent.parent / name for name in ("schema", "image", "models", "prompt.md", "skills", "mcp")),
+            ]
+            before = {path: path.read_bytes() for path in watched}
+            original_env = json.loads((engine / "docker-compose.yaml").read_text())["services"]["vulnharness"]["environment"]
+            self.assertEqual(self.run_cli(home, target, "--new", "--run-id", "effort", "--effort", "low"), 0)
+            self.assertEqual(self.run_cli(home, target, "--run-id", "one"), 0)
+            self.assertEqual({path: path.read_bytes() for path in watched}, before)
+            env = json.loads((engine / "docker-compose.yaml").read_text())["services"]["vulnharness"]["environment"]
+            self.assertEqual(env["VULNHARNESS_EFFORT"], "xhigh")
+            self.assertEqual(env["VULNHARNESS_MODEL"], original_env["VULNHARNESS_MODEL"])
+            self.assertEqual(run_record(home, "one")["condition"], record["condition"])
+            self.assertEqual(run_record(home, "one")["effort"], "xhigh")
+
+    def test_both_file_tamper_is_not_adopted(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, _ = self.prepare(Path(tmp))
+            record = run_record(home, "one")
+            engine = Path(record["engine_dir"]) / "experiment.json"
+            run = Path(record["run_dir"])
+            saved = json.loads(engine.read_text())
+            saved["models"]["main"]["capacity"]["context_tokens"] = 424242
+            saved["models"]["roles"]["subagent"]["capacity"]["context_tokens"] = 424242
+            engine.write_text(json.dumps(saved, indent=2) + "\n")
+            from cli.experiment import canonical_json
+            (run.parent.parent / "models").write_text(canonical_json(saved["models"]))
+            frozen = {
+                "index": (home / "index.json").read_bytes(),
+                "prov": (run / "provenance.json").read_bytes(),
+                "public": (run / "experiment-public.json").read_bytes(),
+                "compose": (engine.parent / "docker-compose.yaml").read_bytes(),
+                "engine": engine.read_bytes(),
+                "models": (run.parent.parent / "models").read_bytes(),
+            }
+            with self.assertRaisesRegex(SystemExit, "does not match condition hash"):
+                self.run_cli(home, target, "--run-id", "one")
+            self.assertEqual((home / "index.json").read_bytes(), frozen["index"])
+            self.assertEqual((run / "provenance.json").read_bytes(), frozen["prov"])
+            self.assertEqual((run / "experiment-public.json").read_bytes(), frozen["public"])
+            self.assertEqual((engine.parent / "docker-compose.yaml").read_bytes(), frozen["compose"])
+            self.assertEqual(engine.read_bytes(), frozen["engine"])
+            self.assertEqual((run.parent.parent / "models").read_bytes(), frozen["models"])
+            self.assertEqual(json.loads((run / "provenance.json").read_text())["models"]["main"]["capacity"], {"context_tokens": 500000})
+
+    def test_unknown_schema_and_duplicate_keys_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, _ = self.prepare(Path(tmp))
+            record = run_record(home, "one")
+            engine = Path(record["engine_dir"]) / "experiment.json"
+            saved = json.loads(engine.read_text())
+            saved["schema"] = "vulnharness.experiment/v5"
+            engine.write_text(json.dumps(saved, indent=2) + "\n")
+            before = (home / "index.json").read_bytes()
+            with self.assertRaisesRegex(SystemExit, "unknown saved experiment schema"):
+                self.run_cli(home, target, "--new", "--run-id", "next")
+            self.assertEqual((home / "index.json").read_bytes(), before)
+            self.assertFalse(any(path.name == "next" for path in (home / "runs").rglob("next")))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, _ = self.prepare(Path(tmp))
+            record = run_record(home, "one")
+            engine = Path(record["engine_dir"]) / "experiment.json"
+            engine.write_text(engine.read_text().replace(
+                '"context_tokens": 500000', '"context_tokens": 1, "context_tokens": 500000', 1,
+            ))
+            before = (home / "index.json").read_bytes()
+            with self.assertRaisesRegex(SystemExit, "duplicate JSON key: context_tokens"):
+                self.run_cli(home, target, "--run-id", "one")
+            self.assertEqual((home / "index.json").read_bytes(), before)
+
+    def test_fresh_cli_and_v3_lineage_stay_capacity_free(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, config, _ = create_fixture(Path(tmp))
+            machine = json.loads((home / "config.json").read_text())
+            machine["providers"] = {"grok-oauth": {"base_url": "http://grok-oauth:8317/v1", "wire": "responses"}}
+            machine["skills"] = []
+            (home / "config.json").write_text(json.dumps(machine))
+            self.assertEqual(self.run_cli(home, target, "--run-id", "scratch", "--model", "grok-oauth/grok-4.7", "--effort", "low"), 0)
+            _, _, schema = self.models_of(home, "scratch")
+            saved, _, _ = self.models_of(home, "scratch")
+            self.assertEqual(schema, "vulnharness.experiment/v3\n")
+            self.assertNotIn("capacity", json.dumps(saved["models"]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            home, target, config, _ = create_fixture(Path(tmp))
+            self.assertEqual(self.run_up(home, target, config, "--run-id", "one"), 0)
+            self.assertEqual(self.run_cli(home, target, "--new", "--run-id", "next", "--effort", "high"), 0)
+            saved, _, schema = self.models_of(home, "next")
+            self.assertEqual(schema, "vulnharness.experiment/v3\n")
+            self.assertNotIn("capacity", json.dumps(saved["models"]))
+            self.assertEqual(saved["models"]["main"]["effort"], "high")
 
 
 if __name__ == "__main__":

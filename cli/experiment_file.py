@@ -15,9 +15,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from typing import Any
 
-from cli.experiment import ExperimentError, models_document, pin_mcp
+from cli.experiment import CAPACITY_SCHEMA, SCHEMA, ExperimentError, models_document, pin_mcp
 
 FILE_SCHEMA = "vulnharness.experiment-file/v1"
+CAPACITY_FILE_SCHEMA = "vulnharness.experiment-file/v2"
 _TOKEN = re.compile(r"^[A-Za-z0-9._-]+$")
 _ROOT_KEYS = {
     "schema",
@@ -42,6 +43,11 @@ class ExperimentFile:
     mcp: dict[str, Any]
     providers: dict[str, dict[str, str]]
     environment: dict[str, Any] = field(default_factory=dict)
+    schema: str = FILE_SCHEMA
+
+    @property
+    def condition_schema(self) -> str:
+        return CAPACITY_SCHEMA if self.schema == CAPACITY_FILE_SCHEMA else SCHEMA
 
 
 def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -77,8 +83,8 @@ def _keys(
     if extra:
         if "agents" in extra or "behavior" in extra:
             raise ExperimentError(
-                "portable agent behavior is not defined by experiment-file/v1 or "
-                "experiment/v2; roles only pin the existing required child model/effort slot"
+                "portable agent behavior is not defined by the experiment schemas; "
+                "roles only pin the existing required child model/effort slot"
             )
         if "credentials" in extra:
             raise ExperimentError(
@@ -134,11 +140,12 @@ def _skill_source(raw: Any, *, base: Path) -> str:
     return str(path.resolve())
 
 
-def _models(raw: Any) -> dict[str, Any]:
+def _models(raw: Any, *, capacity_required: bool = False) -> dict[str, Any]:
     data = _object(raw, "models")
     _keys(data, required={"main"}, optional={"roles"}, label="models")
     main = _object(data["main"], "models.main")
-    _keys(main, required={"id", "effort"}, label="models.main")
+    capacity_keys = {"capacity"} if capacity_required else set()
+    _keys(main, required={"id", "effort"} | capacity_keys, label="models.main")
     main_id = _text(main["id"], "models.main.id")
     main_effort = _text(main["effort"], "models.main.effort")
 
@@ -146,14 +153,14 @@ def _models(raw: Any) -> dict[str, Any]:
     roles_obj = _object(raw_roles, "models.roles")
     if set(roles_obj) - {"subagent"}:
         raise ExperimentError(
-            "experiment-file/v1 supports only the single 'subagent' model/effort role"
+            "experiment files support only the single 'subagent' model/effort role"
         )
     roles: dict[str, Any] = {}
     if "subagent" in roles_obj:
         role = _object(roles_obj["subagent"], "models.roles.subagent")
         _keys(
             role,
-            required={"id", "effort", "required"},
+            required={"id", "effort", "required"} | capacity_keys,
             label="models.roles.subagent",
         )
         if role["required"] is not True:
@@ -162,9 +169,13 @@ def _models(raw: Any) -> dict[str, Any]:
             "id": _text(role["id"], "models.roles.subagent.id"),
             "effort": _text(role["effort"], "models.roles.subagent.effort"),
             "required": True,
+            **({"capacity": role["capacity"]} if capacity_required else {}),
         }
 
-    models = models_document(main_id, main_effort, roles)
+    models = models_document(
+        main_id, main_effort, roles,
+        main_capacity=main.get("capacity"), capacity_required=capacity_required,
+    )
     providers = {models["main"]["id"].partition("/")[0]}
     providers.update(role["id"].partition("/")[0] for role in models["roles"].values())
     if len(providers) != 1:
@@ -265,14 +276,14 @@ def load_experiment_file(path: Path) -> ExperimentFile:
         raise ExperimentError(f"experiment file must be UTF-8 JSON: {source}") from exc
     data = _object(data, "experiment file")
     _keys(data, required=_ROOT_KEYS, optional={"environment"}, label="experiment file")
-    if data["schema"] != FILE_SCHEMA:
+    if data["schema"] not in (FILE_SCHEMA, CAPACITY_FILE_SCHEMA):
         raise ExperimentError(
-            f"experiment file schema must be {FILE_SCHEMA!r}; got {data['schema']!r}"
+            f"experiment file schema must be {FILE_SCHEMA!r} or {CAPACITY_FILE_SCHEMA!r}; got {data['schema']!r}"
         )
     image = _text(data["image"], "image")
     if "\n" in image or "\r" in image:
         raise ExperimentError("image must be a single-line local image tag")
-    models = _models(data["models"])
+    models = _models(data["models"], capacity_required=data["schema"] == CAPACITY_FILE_SCHEMA)
     prompt_path = _relative_file(data["prompt_file"], base=source.parent, label="prompt_file")
     try:
         prompt = prompt_path.read_bytes().decode("utf-8")
@@ -304,4 +315,5 @@ def load_experiment_file(path: Path) -> ExperimentFile:
         mcp=mcp,
         providers=providers,
         environment=environment,
+        schema=data["schema"],
     )

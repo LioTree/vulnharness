@@ -2,21 +2,23 @@
 
 `vulnharness up --experiment-file FILE` is the user-editable entry point for the
 experiment inputs with defined, cross-image semantics. It accepts strict
-UTF-8 JSON with schema `vulnharness.experiment-file/v1`. JSON is intentional:
+UTF-8 JSON with schema `vulnharness.experiment-file/v1` or
+`vulnharness.experiment-file/v2`. JSON is intentional:
 it matches the machine records and condition files and has no YAML aliases or
 implicit scalar conversions.
 
-The input schema is **not** a new condition schema. It compiles into the
-`vulnharness.experiment/v3` six-file condition (`schema`, `image`,
-`models`, `prompt.md`, `skills`, `mcp`). Those files and their current exact-byte
-hashing remain authoritative. The input JSON itself, provider endpoints, source
+Input `/v1` compiles into `vulnharness.experiment/v3`; input `/v2` compiles
+into `vulnharness.experiment/v4` with explicit model capacity. Both use the
+same six condition files (`schema`, `image`, `models`, `prompt.md`, `skills`,
+`mcp`) and exact-byte hashing. Existing inputs are never silently upgraded.
+Those condition files remain authoritative. The input JSON itself, provider endpoints, source
 paths, credentials, runtime, and image digest are not added to the condition
 hash.
 
 ## Example
 
-See [`examples/experiment.json`](examples/experiment.json) and
-its sibling prompt. The example uses a fixed npm filesystem MCP;
+See the capacity-free [v1 example](examples/experiment.json), the explicit-capacity
+[v2 example](examples/experiment-capacity.json), and their sibling prompt. The v1 example uses a fixed npm filesystem MCP;
 replace its `skills` list with the repositories or local checkouts
 for your experiment. Keep the input file and prompt outside the source target
 directory so the harness cannot read them through `/workspace/target`.
@@ -37,13 +39,15 @@ file owns the condition inputs below.
 
 ## Fields and path rules
 
-- `schema`: exactly `vulnharness.experiment-file/v1`.
+- `schema`: `vulnharness.experiment-file/v1` (no capacity) or
+  `vulnharness.experiment-file/v2` (required capacity).
 - `image`: exact configured image tag; it is written unchanged to the
   `image` condition file.
-- `models.main`: `id` (`provider/model`) and `effort`.
-- `models.roles.subagent` (optional): one required `id`, `effort`, and
-  `required: true`. This pins only the native child model/effort route; it
-  does not define portable agent behavior.
+- `models.main`: `id` (`provider/model`), `effort`, and in input `/v2`,
+  `capacity` (see below).
+- `models.roles.subagent` (optional): one required `id`, `effort`,
+  `required: true`, and in input `/v2`, `capacity`. This pins only the native
+  child model/effort/capacity route; it does not define portable agent behavior.
 - `prompt_file`: the literal first prompt. No harness template expansion or
   variable substitution occurs.
 - `skills`: Git URLs or local checkout paths. Relative paths resolve against
@@ -70,7 +74,56 @@ file owns the condition inputs below.
 - `environment` (optional): `runtime`, `extra_hosts`, and `mounts`. These are
   not condition factors. Supplying them is an explicit environment choice.
 
-Paths in `prompt_file`, local `skills` entries, and MCP `content_path` are
+### Explicit model context (input v2 / condition v4)
+
+Every declared main/subagent slot must contain exactly:
+
+```json
+"capacity": {"context_tokens": 500000}
+```
+
+This is an author-supplied total context window (input plus generated tokens),
+not an inferred model property. It is native window metadata for history
+management, not a gateway-enforced Token ceiling: native accounting/overflow
+handling remains in effect, and no Provider output cap is invented to force
+input plus output below this number. It must be a positive JSON integer, not
+bool, null, zero, or a string. The same full model ID must have identical capacity
+in main and child slots, even at different efforts. The canonical `models`
+JSON, including the context number, is hashed. No catalog window is substituted.
+Input `/v1` rejects capacity. A fresh CLI start is capacity-free `/v3` and does not infer a window.
+Continuing a `/v4` snapshot keeps that schema. `--model`, `--effort`, `--thinking`, and `--role`
+may change an existing slot, including whitespace-only flags, but each full model ID keeps the
+window already declared for that ID. A model ID with no single declared window is rejected;
+pass an experiment-file. The CLI does not guess a window or downgrade `/v4` to `/v3`.
+
+Output limits deliberately remain the pinned Harness's native policy. The v4
+input rejects `max_output_tokens` rather than accepting an unenforced setting.
+This is **not** an output-budget-aligned comparison or a whole-run Token budget.
+Record actual output settings/requests separately; omission is not unlimited.
+
+All adapters apply context to every declared catalog model or refuse the run:
+
+- Pi writes `contextWindow`, omitting `maxTokens` to retain native defaults.
+- Codex writes `context_window` and `max_context_window` in its model catalog.
+  Native safety margins, compaction rules, output behavior, and the complete
+  upstream instruction template remain intact. A declared 500000 yields the
+  pinned version's 475000 effective window, not a second external capacity.
+- OpenCode writes `limit.context`. Its pinned schema also requires `output`,
+  so the adapter first resolves native model metadata **without generation**
+  and copies the original `limit.output`. For the custom Grok route that value
+  is 0, whose native request fallback is 32000; no global ceiling is changed.
+
+Changing context can change when the unmodified Harness compacts, how much
+history it sends, or how it clamps output. Those are intervention effects,
+not additional algorithm changes. Before running, verify the selected windows
+leave usable space under each native reserve/output policy; a positive integer
+alone does not prove every small window is operationally usable.
+
+v3 retains its previous behavior. Historical records may be normalized only
+with original conditions/hashes and actual execution image IDs preserved in a
+migration audit; renaming does not itself prove behavioral equivalence.
+
+Paths in `prompt_file` and local `skills` entries are
 resolved from the input file, not the process working directory. `~` is
 expanded; environment variables are not. Runs do not copy the raw input
 and do not create `project.json`. They freeze one effective
@@ -92,6 +145,10 @@ Resume uses the run snapshot. A file-mode run can be continued from the CLI
 once `experiment.json` exists; the input file is required again only when that
 snapshot is missing. A change to the effective config, including provider
 transport, requires `--new`. The old run's provenance is not rewritten.
+Resume also refuses when the condition directory name, saved experiment,
+provenance, or public record disagree, or when the saved schema is unknown or
+the JSON has duplicate keys. That refusal does not rewrite the index, run
+record, or compose file, and normalized history is not exempt.
 `--fetch` is accepted for a fresh run and is refused for an existing run unless
 `--new` creates another run. `--new` of the same condition keeps that run's
 environment and dependency locks even if the machine defaults changed. Pass
@@ -142,7 +199,7 @@ delegation behavior belong to the harness image factor by design; the
 experiment does not attempt to align them across harnesses. The loader rejects
 `agents` and `behavior` rather than silently treating them as portable inputs.
 The `models.roles.subagent` entry independently pins only the required child
-model and effort, not the child's behavior. No separate agent-definition factor
+model, effort, and (in v2 inputs) capacity, not the child's behavior. No separate agent-definition factor
 is planned for this contract.
 
 Configuration receipts prove routing intent, not child execution. Verify actual

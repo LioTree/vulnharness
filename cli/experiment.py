@@ -9,7 +9,10 @@ from pathlib import Path
 from typing import Any
 
 LEGACY_SCHEMA = "vulnharness.experiment/v2"
-SCHEMA = "vulnharness.experiment/v3"
+SCHEMA = "vulnharness.experiment/v3"  # CLI and experiment-file/v1 default.
+CAPACITY_SCHEMA = "vulnharness.experiment/v4"
+CURRENT_SCHEMAS = frozenset({SCHEMA, CAPACITY_SCHEMA})
+SAVED_SCHEMAS = frozenset({LEGACY_SCHEMA, SCHEMA, CAPACITY_SCHEMA})
 V2_FILES = ("schema", "image", "models", "prompt.md", "skills", "mcp")
 # Harness-native system prompts and tool implementations are not independently
 # alignable across Pi, Codex, and OpenCode, so they are not a condition factor.
@@ -28,6 +31,24 @@ class ExperimentError(ValueError):
 def canonical_json(value: Any) -> str:
     """Exact condition bytes: sorted keys, no insignificant whitespace, one trailing newline."""
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False) + "\n"
+
+
+def loads_strict_json(text: str) -> Any:
+    """Parse JSON and reject duplicate keys. Last-wins is not a saved-record fallback."""
+    def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in items:
+            if key in result:
+                raise ExperimentError(f"duplicate JSON key: {key}")
+            result[key] = value
+        return result
+
+    try:
+        return json.loads(text, object_pairs_hook=pairs)
+    except ExperimentError:
+        raise
+    except json.JSONDecodeError as exc:
+        raise ExperimentError(f"invalid JSON: {exc}") from exc
 
 
 def _provider_model(value: str, label: str) -> tuple[str, str]:
@@ -49,31 +70,145 @@ def _effort(value: str, label: str) -> str:
     return text
 
 
-def _role(name: str, raw: Any) -> dict[str, Any]:
+def model_capacity(raw: Any, label: str) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        raise ExperimentError(f"{label}.capacity must be an object")
+    keys = {"context_tokens"}
+    if set(raw) != keys:
+        raise ExperimentError(f"{label}.capacity requires exactly context_tokens; output limits remain harness-native")
+    for key in sorted(keys):
+        if type(raw[key]) is not int or raw[key] <= 0:
+            raise ExperimentError(f"{label}.capacity.{key} must be a positive integer")
+    return {key: raw[key] for key in sorted(keys)}
+
+
+def _role(name: str, raw: Any, *, capacity_required: bool = False) -> dict[str, Any]:
     if not TOKEN.match(name):
         raise ExperimentError(f"role name must be a token: {name!r}")
+    if capacity_required and name != "subagent":
+        raise ExperimentError("experiment/v4 supports only the subagent role")
     if not isinstance(raw, dict):
         raise ExperimentError(f"role {name} must be an object")
+    allowed = {"id", "effort", "required"} | ({"capacity"} if capacity_required else set())
+    if set(raw) - allowed:
+        raise ExperimentError(f"role {name} has unsupported keys: {', '.join(sorted(set(raw) - allowed))}")
     provider, model = _provider_model(str(raw.get("id") or ""), f"role {name}")
     required = raw.get("required", True)
     if not isinstance(required, bool):
         raise ExperimentError(f"role {name} required must be a boolean")
+    if capacity_required and required is not True:
+        raise ExperimentError("experiment/v4 subagent.required must be true")
     return {
         "id": f"{provider}/{model}",
         "effort": _effort(str(raw.get("effort") or ""), f"role {name}"),
         "required": required,
+        **({"capacity": model_capacity(raw.get("capacity"), f"role {name}")} if capacity_required else {}),
     }
 
 
-def models_document(main_id: str, main_effort: str, roles: dict[str, Any] | None) -> dict[str, Any]:
+def models_document(
+    main_id: str, main_effort: str, roles: dict[str, Any] | None,
+    *, main_capacity: Any = None, capacity_required: bool = False,
+) -> dict[str, Any]:
     provider, model = _provider_model(main_id, "main model")
     document: dict[str, Any] = {
         "main": {"id": f"{provider}/{model}", "effort": _effort(main_effort, "main")},
         "roles": {},
     }
+    if capacity_required:
+        document["main"]["capacity"] = model_capacity(main_capacity, "main")
+    elif main_capacity is not None:
+        raise ExperimentError("main capacity is unsupported without experiment/v4")
+    capacities = {document["main"]["id"]: document["main"].get("capacity")}
     for name in sorted((roles or {})):
-        document["roles"][name] = _role(name, roles[name])
+        role = _role(name, roles[name], capacity_required=capacity_required)
+        if capacity_required and role["id"] in capacities and capacities[role["id"]] != role["capacity"]:
+            raise ExperimentError(f"conflicting capacity for model {role['id']}")
+        capacities[role["id"]] = role.get("capacity")
+        document["roles"][name] = role
     return document
+
+
+def _capacity_index(models: dict[str, Any]) -> dict[str, dict[str, int]]:
+    """Map a full model ID to its one declared window. Conflicts fail closed."""
+    if not isinstance(models, dict) or not isinstance(models.get("main"), dict):
+        raise ExperimentError("saved v4 models are missing main")
+    roles = models.get("roles") or {}
+    if not isinstance(roles, dict):
+        raise ExperimentError("saved v4 roles must be an object")
+    found: dict[str, dict[str, int]] = {}
+    slots = [("main", models["main"])]
+    for name, role in roles.items():
+        if not isinstance(role, dict):
+            raise ExperimentError(f"saved v4 role {name} must be an object")
+        slots.append((str(name), role))
+    for label, slot in slots:
+        model_id = str(slot.get("id") or "")
+        if not model_id:
+            raise ExperimentError(f"saved v4 {label} is missing a model id")
+        if "capacity" not in slot:
+            raise ExperimentError(
+                f"model {model_id} has no declared context window in this v4 run; "
+                "pass an experiment-file instead of guessing a window"
+            )
+        capacity = model_capacity(slot.get("capacity"), label)
+        previous = found.get(model_id)
+        if previous is not None and previous != capacity:
+            raise ExperimentError(f"conflicting capacity for model {model_id}")
+        found[model_id] = capacity
+    return found
+
+
+def derive_v4_models(
+    snapshot_models: dict[str, Any],
+    *,
+    model: str,
+    effort: str,
+    role_specs: list[str] | None,
+) -> dict[str, Any]:
+    """Keep v4 and inherit windows by exact model ID. Never invent a window."""
+    found = _capacity_index(snapshot_models)
+
+    def inherit(model_id: str) -> dict[str, int]:
+        if model_id not in found:
+            raise ExperimentError(
+                f"model {model_id} has no declared context window in this v4 run; "
+                "pass an experiment-file instead of guessing a window"
+            )
+        return found[model_id]
+
+    provider, model_name = _provider_model(model, "main model")
+    main_id = f"{provider}/{model_name}"
+    if role_specs is None:
+        roles: dict[str, Any] = {}
+        for name, role in (snapshot_models.get("roles") or {}).items():
+            role_provider, role_name = _provider_model(str(role.get("id") or ""), f"role {name}")
+            role_id = f"{role_provider}/{role_name}"
+            copied = {
+                "id": role_id,
+                "effort": role.get("effort"),
+                "capacity": inherit(role_id),
+            }
+            if "required" in role:
+                copied["required"] = role["required"]
+            roles[str(name)] = copied
+    else:
+        roles = {}
+        for spec in role_specs:
+            name, parsed = parse_role(spec)
+            if name in roles:
+                raise ExperimentError(f"duplicate role {name}")
+            role_provider, role_name = _provider_model(parsed["id"], f"role {name}")
+            role_id = f"{role_provider}/{role_name}"
+            roles[name] = {
+                "id": role_id,
+                "effort": parsed["effort"],
+                "required": True,
+                "capacity": inherit(role_id),
+            }
+    return models_document(
+        main_id, effort, roles, main_capacity=inherit(main_id), capacity_required=True,
+    )
 
 
 def _mcp_server(raw: Any, *, legacy: bool = False) -> dict[str, Any]:
@@ -204,7 +339,7 @@ def condition_bodies_v2(
         "models": canonical_json(models),
         "prompt.md": prompt_body,
         "skills": skills_body,
-        "mcp": canonical_json(mcp_condition(mcp) if schema == SCHEMA else mcp),
+        "mcp": canonical_json(mcp_condition(mcp) if schema in CURRENT_SCHEMAS else mcp),
     }
 
 
@@ -229,7 +364,7 @@ def read_condition_v2(directory: Path) -> dict[str, str]:
 
 def is_v2_condition(directory: Path) -> bool:
     schema = directory / "schema"
-    return schema.is_file() and schema.read_text(encoding="utf-8").strip() in {SCHEMA, LEGACY_SCHEMA}
+    return schema.is_file() and schema.read_text(encoding="utf-8").strip() in {*CURRENT_SCHEMAS, LEGACY_SCHEMA}
 
 
 def load_providers(path: Path) -> dict[str, Any]:
