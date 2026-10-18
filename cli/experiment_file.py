@@ -8,7 +8,6 @@ accepted here.
 
 from __future__ import annotations
 
-import ipaddress
 import json
 import re
 from dataclasses import dataclass, field
@@ -278,8 +277,35 @@ def _strict_models(raw: Any) -> dict[str, Any]:
     return {"main": parsed_main, "roles": roles}
 
 
+_PRIVATE_SUFFIXES = (
+    "localhost", "local", "internal", "lan", "corp", "home.arpa",
+    "test", "example", "invalid", "onion",
+)
+
+
+def _public_host(host: str) -> bool:
+    """Reject IP literals, shorthand IPv4, private/special-use names and bad labels."""
+    host = host.lower().rstrip(".")
+    if not host or ":" in host or host.startswith("[") or host.endswith("]"):
+        return False
+    labels = host.split(".")
+    if len(labels) < 2 or any(not label for label in labels):
+        return False
+    for label in labels:
+        if not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label):
+            return False
+    # WHATWG parsers treat 127.1, 0x7f.0.0.1 and 0177.0.0.1 as IPv4.
+    if all(re.fullmatch(r"(?:0[xX][0-9a-fA-F]+|[0-9]+)", label) for label in labels):
+        return False
+    if re.fullmatch(r"(?:0[xX][0-9a-fA-F]+|[0-9]+)", labels[-1]):
+        return False
+    if host in _PRIVATE_SUFFIXES or any(host.endswith("." + suffix) for suffix in _PRIVATE_SUFFIXES):
+        return False
+    return True
+
+
 def _public_https_url(raw: Any, label: str) -> str:
-    """Validate a declared upstream endpoint; no DNS or IP equivalence."""
+    """Validate and canonically normalize a declared upstream endpoint."""
     text = _text(raw, label)
     try:
         parsed = urlsplit(text)
@@ -295,23 +321,13 @@ def _public_https_url(raw: Any, label: str) -> str:
         or parsed.query
         or parsed.fragment
         or any(char.isspace() for char in text)
+        or port == 0
     ):
         raise ExperimentError(
-            f"{label} must be an https URL without credentials, query, or fragment"
+            f"{label} must be an https URL without credentials, query, fragment, or port 0"
         )
-    try:
-        ipaddress.ip_address(host)
-    except ValueError:
-        pass
-    else:
-        raise ExperimentError(f"{label} must use a public DNS hostname, not an IP address")
     normalized_host = host.lower().rstrip(".")
-    if (
-        not re.fullmatch(r"[a-z0-9.-]+", normalized_host)
-        or "." not in normalized_host
-        or normalized_host == "localhost"
-        or normalized_host.endswith((".localhost", ".local", ".internal"))
-    ):
+    if not _public_host(normalized_host):
         raise ExperimentError(f"{label} must use a public DNS hostname")
     netloc = normalized_host if port in (None, 443) else f"{normalized_host}:{port}"
     path = parsed.path or ""

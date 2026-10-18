@@ -3,7 +3,7 @@
   "image": "example-codex-image:immutable-tag",
   "models": {
     "main": {
-      "model": "grok-4.6",
+      "model": "example-model",
       "effort": "xhigh",
       "capacity": {
         "context_tokens": 128000
@@ -11,7 +11,7 @@
     },
     "roles": {
       "subagent": {
-        "model": "grok-4.6",
+        "model": "example-model",
         "effort": "xhigh",
         "required": true,
         "capacity": {
@@ -26,13 +26,13 @@
     "servers": []
   },
   "providers": {
-    "grok-oauth": {
-      "base_url": "http://grok-oauth:8317/v1",
+    "local-route": {
+      "base_url": "http://gateway:8317/v1",
       "wire": "responses",
-      "upstream_base_url": "https://api.x.ai/v1",
+      "upstream_base_url": "https://api.example.com/v1",
       "gateway": {
-        "name": "grok-oauth",
-        "version": "v8.0.12-grok-native1"
+        "name": "local-gateway",
+        "version": "v1"
       }
     }
   }

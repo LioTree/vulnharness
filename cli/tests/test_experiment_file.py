@@ -333,8 +333,8 @@ class ExperimentFileTest(unittest.TestCase):
         loaded = load_experiment_file(example)
         self.assertEqual(loaded.schema, STRICT_FILE_SCHEMA)
         self.assertEqual(loaded.condition_schema, STRICT_SCHEMA)
-        self.assertEqual(loaded.models["provider"]["upstream_base_url"], "https://api.x.ai/v1")
-        self.assertEqual(loaded.models["main"]["model"], "grok-4.6")
+        self.assertEqual(loaded.models["provider"]["upstream_base_url"], "https://api.example.com/v1")
+        self.assertEqual(loaded.models["main"]["model"], "example-model")
 
     def test_shipped_example_is_valid_and_keeps_probe_pin(self) -> None:
         example = Path(__file__).resolve().parents[2] / "docs" / "examples" / "experiment.json"
@@ -356,10 +356,10 @@ def strict_document(root: Path) -> dict:
         "schema": STRICT_FILE_SCHEMA,
         "image": "vulnharness-codex:0.145.0-v5",
         "models": {
-            "main": {"model": "grok-4.6", "effort": "xhigh", "capacity": {"context_tokens": 128000}},
+            "main": {"model": "example-model", "effort": "xhigh", "capacity": {"context_tokens": 128000}},
             "roles": {
                 "subagent": {
-                    "model": "grok-4.6",
+                    "model": "example-model",
                     "effort": "xhigh",
                     "required": True,
                     "capacity": {"context_tokens": 128000},
@@ -373,7 +373,7 @@ def strict_document(root: Path) -> dict:
             "grok-oauth": {
                 "base_url": "http://grok-oauth:8317/v1",
                 "wire": "responses",
-                "upstream_base_url": "https://api.x.ai/v1",
+                "upstream_base_url": "https://api.example.com/v1",
                 "gateway": {"name": "grok-oauth", "version": "v8.0.12"},
             }
         },
@@ -398,7 +398,7 @@ class StrictV5ExperimentFileTest(unittest.TestCase):
             original, files, identity = self.compiled(root, data)
             self.assertEqual(original.condition_schema, STRICT_SCHEMA)
             self.assertNotIn("grok-oauth", files["models"])
-            self.assertIn("https://api.x.ai/v1", files["models"])
+            self.assertIn("https://api.example.com/v1", files["models"])
             data["providers"]["grok-oauth"]["base_url"] = "http://other-gateway:9000/v1"
             data["providers"]["grok-oauth"]["gateway"]["version"] = "v9"
             data["providers"] = {"renamed-route": data["providers"].pop("grok-oauth")}
@@ -416,6 +416,15 @@ class StrictV5ExperimentFileTest(unittest.TestCase):
             "https://127.0.0.1/v1",
             "https://api.x.ai/v1?token=x",
             "https://api.x.ai/v1#fragment",
+            "https://127.0.0.1./v1",
+            "https://127.1/v1",
+            "https://0x7f.0.0.1/v1",
+            "https://0177.0.0.1/v1",
+            "https://foo.home.arpa/v1",
+            "https://foo.lan/v1",
+            "https://a..example.com/v1",
+            "https://-bad.example.com/v1",
+            "https://api.x.ai:0/v1",
         )
         for upstream in invalid:
             with self.subTest(upstream=upstream), tempfile.TemporaryDirectory() as tmp:

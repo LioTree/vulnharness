@@ -19,7 +19,7 @@ V2_FILES = ("schema", "image", "models", "prompt.md", "skills", "mcp")
 # alignable across Pi, Codex, and OpenCode, so they are not a condition factor.
 BEHAVIOR_FACTOR = "image-native-not-a-condition-factor"
 TOKEN = re.compile(r"^[A-Za-z0-9._-]+$")
-STRICT_MODEL = re.compile(r"^[A-Za-z0-9._:/@+-]+$")
+STRICT_MODEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9._:/@+-]*[A-Za-z0-9])?$")
 EFFORT = re.compile(r"^[A-Za-z0-9._-]+$")
 MUTABLE_COMMANDS = frozenset({"npx", "npm", "bunx", "pnpm", "yarn", "pnpx"})
 MCP_LOG_ENV = "VULNHARNESS_MCP_LOG"
@@ -528,7 +528,7 @@ def parse_role(spec: str) -> tuple[str, dict[str, Any]]:
     name, separator, rest = spec.partition("=")
     model, effort_sep, effort = rest.rpartition(":")
     if not separator or not effort_sep or not name or not model or not effort:
-        raise ExperimentError("role must be name=provider/model:effort")
+        raise ExperimentError("role must be name=model:effort (a v3/v4 model may include provider/)")
     return name, {"id": model, "effort": effort, "required": True}
 
 

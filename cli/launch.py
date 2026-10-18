@@ -219,7 +219,7 @@ def public_experiment(experiment: dict[str, Any]) -> dict[str, Any]:
         **({key: experiment[key] for key in ("prompt", "skills", "environment", "mcp_recording") if key in experiment}),
         "providers": experiment.get("providers") or {},
         "behavior": "image-native-not-a-condition-factor",
-        "condition_note": "provider endpoint is recorded on the run and is not part of the condition hash",
+        "condition_note": "provider dial endpoint is recorded on the run; in v5 only the declared upstream identity is part of the condition hash",
     }
 
 
