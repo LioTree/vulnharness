@@ -174,7 +174,7 @@ def save_catalog(
                             docker('cp', f'{container}:{fixed}/.', str(dest))
                         else:
                             shutil.copytree(source, dest, symlinks=True)
-                for name in ('image.digest', 'skills.digest', 'provenance.json', 'experiment-public.json', 'acp-status.json', 'acp-session.json', 'acp.jsonl', 'human-followups.jsonl'):
+                for name in ('image.digest', 'skills.digest', 'provenance.json', 'experiment-public.json', 'execution-source.json', 'equivalence-receipt.json', 'acp-status.json', 'acp-session.json', 'acp.jsonl', 'human-followups.jsonl'):
                     source = ref.run_dir / name
                     if source.is_file():
                         shutil.copyfile(source, snapshot / name)

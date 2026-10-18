@@ -1,11 +1,17 @@
 # Identity and content versions
 
-New runs use `vulnharness.experiment/v3`; this is a data format, not a product
-generation. The six condition files retain their exact-byte hash algorithm.
-Historical four-file and `/v2` conditions remain unchanged.
+Explicit-capacity inputs (`vulnharness.experiment-file/v2`) use condition
+`vulnharness.experiment/v4`. Capacity-free input `/v1` and a fresh CLI start
+use condition `/v3`. Continuing `/v4` retains declared per-model windows; it does
+not infer a new window or drop the hashed one. These are data formats, not product generations.
+Both use six condition files and the same exact-byte hash algorithm.
+Historical four-file, `/v2`, and `/v3` conditions remain readable and unchanged.
 
-* Condition: image tag, model routing, first prompt, committed Skills, and
-  declared MCP source/lock/launch configuration.
+* Condition: image tag, model routing (including explicit per-model context
+  capacity in `/v4`), first prompt, committed Skills, and declared MCP
+  source/lock/launch configuration. Context comes from hashed numbers, never
+  catalog defaults. Output policy remains image-native; actual output requests
+  and provider transport are run evidence, not claims of aligned output caps.
 * Run: actual image digest and MCP prepared-tree digest. Installation receipts
   do not change MCP condition identity. Rebuilding under another image reuses
   dependency locks but does not enforce that image's old installation digest.

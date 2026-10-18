@@ -21,6 +21,11 @@ PI_MANIFEST = HarnessManifest(
 
 
 def write_profile(home: Path) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    if not (home / "config.json").exists():
+        (home / "config.json").write_text(
+            '{"runtime":"sysbox-runc","extra_hosts":[],"harnesses":{"pi":"fixture-harness:test"},"mounts":[]}\n'
+        )
     profile = home / "profiles" / "pi"
     profile.mkdir(parents=True, exist_ok=True)
     for name in PI_MANIFEST.requires:
@@ -40,6 +45,8 @@ class CliMainTest(unittest.TestCase):
             target.mkdir()
             script = root / "fetch.sh"
             script.write_text(f"touch {root / 'fetch-ran'}\n")
+            (root / "home").mkdir()
+            (root / "home" / "config.json").write_text('{"runtime":"sysbox-runc","extra_hosts":[],"harnesses":{"pi":"retired:image"},"mounts":[]}\n')
             retired = HarnessManifest(id="pi", files=(), effort=True)
             with patch("cli.main.read_manifest", return_value=retired):
                 with self.assertRaisesRegex(SystemExit, "retired harness image"):

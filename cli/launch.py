@@ -10,6 +10,7 @@ from typing import Any
 
 from cli.experiment import (
     SCHEMA,
+    CAPACITY_SCHEMA,
     ExperimentError,
     condition_bodies_v2,
     condition_id_v2,
@@ -32,7 +33,9 @@ def assemble_experiment(
     providers: dict[str, Any],
     behavior: Any = None,
     legacy: bool = False,
-) -> tuple[dict[str, Any], dict[str, str]]:
+    declared_models: dict[str, Any] | None = None,
+    schema: str = SCHEMA,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     reject_behavior(behavior)
     role_map = {}
     for spec in roles:
@@ -40,13 +43,22 @@ def assemble_experiment(
         if name in role_map:
             raise ExperimentError(f"duplicate role {name}")
         role_map[name] = role
-    models = models_document(model, effort, role_map)
+    if declared_models is not None:
+        main = declared_models["main"]
+        models = models_document(
+            main["id"], main["effort"], declared_models.get("roles"),
+            main_capacity=main.get("capacity"), capacity_required=schema == CAPACITY_SCHEMA,
+        )
+    else:
+        if schema == CAPACITY_SCHEMA:
+            raise ExperimentError("experiment/v4 requires explicit declared model capacity")
+        models = models_document(model, effort, role_map)
     provider = models["main"]["id"].partition("/")[0]
     if provider not in providers:
         raise ExperimentError(f"provider {provider!r} is not in the provider transport")
     pinned = pin_mcp(mcp, legacy=legacy)
     experiment = {
-        "schema": SCHEMA,
+        "schema": schema,
         "image": image,
         "models": models,
         "mcp": pinned,

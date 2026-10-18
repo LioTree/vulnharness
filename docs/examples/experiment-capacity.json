@@ -1,0 +1,25 @@
+{
+  "schema": "vulnharness.experiment-file/v2",
+  "image": "vulnharness-pi-teams:0.85.1-vh1.1.0",
+  "models": {
+    "main": {
+      "id": "grok-oauth/grok-4.7",
+      "effort": "xhigh",
+      "capacity": {"context_tokens": 500000}
+    },
+    "roles": {
+      "subagent": {
+        "id": "grok-oauth/grok-4.7",
+        "effort": "high",
+        "required": true,
+        "capacity": {"context_tokens": 500000}
+      }
+    }
+  },
+  "prompt_file": "prompt.md",
+  "skills": [],
+  "mcp": {"servers": []},
+  "providers": {
+    "grok-oauth": {"base_url": "http://gateway:8317/v1", "wire": "responses"}
+  }
+}

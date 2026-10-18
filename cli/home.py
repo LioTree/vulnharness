@@ -9,8 +9,6 @@ import subprocess
 from pathlib import Path
 from typing import Any
 
-DEFAULT_PI_IMAGE = "vulnharness-pi:0.85.1-native6"
-DEFAULT_HARNESS = "pi"
 DEFAULT_RUNTIME = "sysbox-runc"
 DEFAULT_EXTRA_HOSTS = ()
 HARNESS_NAME = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -65,7 +63,7 @@ def default_config() -> dict[str, Any]:
     return {
         "runtime": DEFAULT_RUNTIME,
         "extra_hosts": list(DEFAULT_EXTRA_HOSTS),
-        "harnesses": {DEFAULT_HARNESS: DEFAULT_PI_IMAGE},
+        "harnesses": {},
         "mounts": [],
         "providers": {},
     }
@@ -158,6 +156,8 @@ class Home:
         if self.config_path.is_file():
             data = json.loads(self.config_path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
+                # An explicit empty map must not be refilled by in-code defaults.
+                cfg.pop("harnesses", None)
                 if "image" in data and "harnesses" not in data:
                     raise ValueError(
                         'config.json "image" is no longer used; '

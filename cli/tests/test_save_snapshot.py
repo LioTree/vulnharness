@@ -108,6 +108,15 @@ class SaveSnapshotTest(unittest.TestCase):
         self.assertTrue(any(args[0]=='cp' for args in self.calls))
         self.assertFalse(any(args[0] in {'pause','unpause'} for args in self.calls))
 
+    def test_copies_execution_source_and_equivalence_receipt(self):
+        source = self.ref.run_dir / 'execution-source.json'
+        receipt = self.ref.run_dir / 'equivalence-receipt.json'
+        source.write_text('{"schema":"vulnharness.execution-source/v1"}\n')
+        receipt.write_text('{"schema":"vulnharness.native-equivalence-receipt/v1"}\n')
+        result = self.perform()
+        self.assertEqual((result / source.name).read_bytes(), source.read_bytes())
+        self.assertEqual((result / receipt.name).read_bytes(), receipt.read_bytes())
+
     def test_snapshot_accepts_intermediate_evidence_without_checkpoint(self):
         root = self.ref.run_dir / 'trajectory'
         (root / 'native-status.json').write_text(json.dumps({'phase': 'prompt-started'}))

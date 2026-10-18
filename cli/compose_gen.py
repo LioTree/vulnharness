@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -90,16 +91,9 @@ def assert_mount_allowed(target: str) -> None:
         raise ValueError(f"mount target is reserved: {target}")
 
 
-def _yaml_str(value: str) -> str:
-    if value == "":
-        return '""'
-    if any(ch in value for ch in ":{}[]#&*!|>'\"%@`\n") or value.strip() != value:
-        return json_quote(value)
-    return value
-
-
-def json_quote(value: str) -> str:
-    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+def _literal(value: str) -> str:
+    """Compose interpolates values even in JSON; these inputs are literal."""
+    return value.replace("$", "$$")
 
 
 def _bind(
@@ -108,17 +102,14 @@ def _bind(
     *,
     read_only: bool,
     create_host_path: bool,
-) -> str:
-    ro = "true" if read_only else "false"
-    create = "true" if create_host_path else "false"
-    return (
-        "            - type: bind\n"
-        f"              source: {_yaml_str(str(source))}\n"
-        f"              target: {target}\n"
-        f"              read_only: {ro}\n"
-        "              bind:\n"
-        f"                  create_host_path: {create}\n"
-    )
+) -> dict[str, Any]:
+    return {
+        "type": "bind",
+        "source": _literal(str(source)),
+        "target": _literal(target),
+        "read_only": read_only,
+        "bind": {"create_host_path": create_host_path},
+    }
 
 
 def render_compose(
@@ -148,39 +139,32 @@ def render_compose(
     for item in files:
         assert_mount_allowed(item.path)
 
-    lines = [
-        f"name: {ref.project}\n",
-        "services:\n",
-        "    vulnharness:\n",
-        f"        image: {_yaml_str(image)}\n",
-        f"        runtime: {_yaml_str(runtime)}\n",
-        f"        container_name: {ref.project}\n",
-    ]
+    service = {
+        "image": _literal(image),
+        "runtime": _literal(runtime),
+        "container_name": _literal(ref.project),
+    }
     if hosts:
-        lines.append("        extra_hosts:\n")
-        for host in hosts:
-            lines.append(f"            - {_yaml_str(host)}\n")
-    env: list[tuple[str, str]] = [("VULNHARNESS_TMUX_SESSION", "vulnharness")]
+        service["extra_hosts"] = [_literal(host) for host in hosts]
+    env = {"VULNHARNESS_TMUX_SESSION": "vulnharness"}
     if model:
-        env.append(("VULNHARNESS_MODEL", model))
+        env["VULNHARNESS_MODEL"] = _literal(model)
     if effort:
-        env.append(("VULNHARNESS_EFFORT", effort))
+        env["VULNHARNESS_EFFORT"] = _literal(effort)
     if prompt_file is not None:
-        env.append(("VULNHARNESS_PROMPT_FILE", "/run/vulnharness/prompt.md"))
-    lines.append("        environment:\n")
-    for key, value in env:
-        lines.append(f"            - {key}={_yaml_str(value)}\n")
-    lines.append("        volumes:\n")
+        env["VULNHARNESS_PROMPT_FILE"] = "/run/vulnharness/prompt.md"
+    service["environment"] = env
+    volumes = []
     secrets_source = credential_dir if credential_dir is not None else profile
-    lines.append(
+    volumes.append(
         _bind(secrets_source, "/run/vulnharness/secrets", read_only=credential_dir is not None, create_host_path=False)
     )
     for item in files:
-        lines.append(
+        volumes.append(
             _bind(profile / item.name, item.path, read_only=False, create_host_path=False)
         )
     for checkout in skill_checkouts:
-        lines.append(
+        volumes.append(
             _bind(
                 checkout,
                 f"/root/.agents/skills/{checkout.name}",
@@ -189,7 +173,7 @@ def render_compose(
             )
         )
     if prompt_file is not None:
-        lines.append(
+        volumes.append(
             _bind(
                 prompt_file,
                 "/run/vulnharness/prompt.md",
@@ -198,7 +182,7 @@ def render_compose(
             )
         )
     if experiment_file is not None:
-        lines.append(
+        volumes.append(
             _bind(
                 experiment_file,
                 "/run/vulnharness/experiment.json",
@@ -207,7 +191,7 @@ def render_compose(
             )
         )
     if mcp_dir is not None:
-        lines.append(
+        volumes.append(
             _bind(
                 mcp_dir,
                 "/run/vulnharness/mcp",
@@ -216,11 +200,11 @@ def render_compose(
             )
         )
     for mount in extra:
-        lines.append(
+        volumes.append(
             _bind(mount.source, mount.target, read_only=mount.read_only, create_host_path=False)
         )
-    lines.append(_bind(ref.target, "/workspace/target", read_only=True, create_host_path=False))
-    lines.append(
+    volumes.append(_bind(ref.target, "/workspace/target", read_only=True, create_host_path=False))
+    volumes.append(
         _bind(
             ref.run_dir / "artifacts",
             "/workspace/artifacts",
@@ -228,7 +212,7 @@ def render_compose(
             create_host_path=True,
         )
     )
-    lines.append(
+    volumes.append(
         _bind(
             ref.run_dir / "trajectory",
             "/var/lib/vulnharness/trajectory",
@@ -236,7 +220,10 @@ def render_compose(
             create_host_path=True,
         )
     )
-    return "".join(lines)
+    service["volumes"] = volumes
+    # JSON is a Compose-supported YAML subset. Keep the historical filename so
+    # existing run lookup and docker compose -f paths remain compatible.
+    return json.dumps({"name": _literal(ref.project), "services": {"vulnharness": service}}, indent=2) + "\n"
 
 
 def write_compose(

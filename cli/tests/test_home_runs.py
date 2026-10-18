@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from cli.compose_gen import write_compose
 from cli.harness import CredentialSpec, HarnessFile, HarnessManifest
-from cli.home import DEFAULT_PI_IMAGE, Home
+from cli.home import Home
 from cli.tests.current_cli import main, NATIVE
 from cli.run_store import (
     display_name,
@@ -32,6 +32,11 @@ PI_MANIFEST = HarnessManifest(
 
 
 def write_profile(home: Path) -> None:
+    home.mkdir(parents=True, exist_ok=True)
+    if not (home / "config.json").exists():
+        (home / "config.json").write_text(
+            '{"runtime":"sysbox-runc","extra_hosts":[],"harnesses":{"pi":"fixture-harness:test"},"mounts":[]}\n'
+        )
     profile = home / "profiles" / "pi"
     profile.mkdir(parents=True, exist_ok=True)
     for name in PI_MANIFEST.requires:
@@ -70,22 +75,20 @@ class HomeRunsTest(unittest.TestCase):
             write_compose(
                 home,
                 ref,
-                image=DEFAULT_PI_IMAGE,
+                image="fixture-harness:test",
                 profile=home.profile_dir("pi"),
                 skill_checkouts=[skills],
                 files=PI_MANIFEST.files,
                 task="{{hunt:logic}}",
             )
             text = ref.compose_file.read_text()
-            self.assertIn(f"name: {ref.project}", text)
-            self.assertIn(f"container_name: {ref.project}", text)
+            doc=json.loads(text)
+            service=doc['services']['vulnharness']
+            self.assertEqual(doc['name'],ref.project)
+            self.assertEqual(service['container_name'],ref.project)
             self.assertNotIn("grok-oauth:172.20.0.1", text)
-            self.assertIn("target: /workspace/target", text)
-            self.assertIn("target: /workspace/artifacts", text)
-            self.assertIn("target: /var/lib/vulnharness/trajectory", text)
-            self.assertIn("target: /root/.agents/skills", text)
-            self.assertIn("target: /run/vulnharness/secrets", text)
-            self.assertIn("target: /run/vulnharness/prompt.md", text)
+            targets={volume['target'] for volume in service['volumes']}
+            self.assertTrue({'/workspace/target','/workspace/artifacts','/var/lib/vulnharness/trajectory','/root/.agents/skills/skills','/run/vulnharness/secrets','/run/vulnharness/prompt.md'} <= targets)
             self.assertIn("{{hunt:logic}}", (ref.engine_dir / "prompt.md").read_text())
             self.assertNotIn("TASK=", text)
             self.assertNotIn("VULNHARNESS_PI_", text)
@@ -121,7 +124,7 @@ class HomeRunsTest(unittest.TestCase):
             cfg_path = home_root / "config.json"
             self.assertTrue(cfg_path.is_file())
             data = json.loads(cfg_path.read_text())
-            self.assertEqual(data["harnesses"]["pi"], DEFAULT_PI_IMAGE)
+            self.assertEqual(data["harnesses"]["pi"], "fixture-harness:test")
             self.assertEqual(data["mounts"], [])
             self.assertNotIn("skills", data)
             self.assertNotIn("image", data)
@@ -144,7 +147,8 @@ class HomeRunsTest(unittest.TestCase):
             self.assertEqual(json.loads(cfg_path.read_text())["harnesses"]["pi"], "custom:1")
             self.assertTrue((home_root / "engine").is_dir())
             texts = [p.read_text() for p in (home_root / "engine").glob("*/docker-compose.yaml")]
-            self.assertTrue(any("custom:1" in text and "source: " + str(target) in text for text in texts))
+            services = [json.loads(text)['services']['vulnharness'] for text in texts]
+            self.assertTrue(any(service['image']=='custom:1' and any(volume['source']==str(target) for volume in service['volumes']) for service in services))
             self.assertNotIn("docker-compose.yaml", list(p.name for p in target.iterdir()))
 
     def test_profile_uses_image_id_not_short_name(self) -> None:
@@ -187,6 +191,8 @@ class HomeRunsTest(unittest.TestCase):
             home_root = Path(tmp) / "home"
             target = Path(tmp) / "plug"
             target.mkdir()
+            (home_root / "config.json").parent.mkdir()
+            (home_root / "config.json").write_text('{"runtime":"sysbox-runc","extra_hosts":[],"harnesses":{"pi":"fixture-harness:test"},"mounts":[]}\n')
             with self.assertRaises(SystemExit) as cm:
                 main(["up", "--home", str(home_root), "--target", str(target), "--no-start"])
             self.assertIn("missing", str(cm.exception))
@@ -229,13 +235,9 @@ class HomeRunsTest(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
             compose = next((home_root / "engine").iterdir()) / "docker-compose.yaml"
-            text = compose.read_text()
-            self.assertIn("target: /workspace/wordpress", text)
-            self.assertIn("target: /workspace/scratch", text)
-            wp_idx = text.index("/workspace/wordpress")
-            sc_idx = text.index("/workspace/scratch")
-            self.assertIn("read_only: true", text[wp_idx : wp_idx + 80])
-            self.assertIn("read_only: false", text[sc_idx : sc_idx + 80])
+            mounts = {volume['target']:volume for volume in json.loads(compose.read_text())['services']['vulnharness']['volumes']}
+            self.assertTrue(mounts['/workspace/wordpress']['read_only'])
+            self.assertFalse(mounts['/workspace/scratch']['read_only'])
 
     def test_run_id_resumes_existing_run(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

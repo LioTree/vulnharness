@@ -16,8 +16,22 @@ from pathlib import Path
 
 from cli.credentials import stage_run_credentials, sync_staged_writeback, stage_auth
 from cli.condition import skill_records
-from cli.experiment import SCHEMA, LEGACY_SCHEMA, mcp_condition, read_condition_v2, write_condition_v2
-from cli.experiment_file import FILE_SCHEMA, ExperimentFile, load_experiment_file
+from cli.experiment import (
+    SCHEMA,
+    CAPACITY_SCHEMA,
+    CURRENT_SCHEMAS,
+    LEGACY_SCHEMA,
+    SAVED_SCHEMAS,
+    ExperimentError,
+    canonical_json,
+    condition_id_v2,
+    derive_v4_models,
+    loads_strict_json,
+    mcp_condition,
+    read_condition_v2,
+    write_condition_v2,
+)
+from cli.experiment_file import ExperimentFile, load_experiment_file
 from cli.launch import (
     assemble_experiment,
     dump_experiment,
@@ -342,17 +356,97 @@ def _read_json_object(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _lock_snapshot(home: Home, tid: str, args: argparse.Namespace, prev: dict) -> dict:
-    """Dependency locks come from the run being continued, or the previous run on --new."""
+def _explicit_roles(args: argparse.Namespace) -> list[str]:
+    return [str(item).strip() for item in (getattr(args, "role", None) or []) if str(item).strip()]
+
+
+def _load_saved_json(path: Path) -> dict:
+    try:
+        data = loads_strict_json(path.read_text(encoding="utf-8"))
+    except (OSError, ExperimentError) as exc:
+        raise SystemExit(f"error: {path}: {exc}") from exc
+    if not isinstance(data, dict):
+        raise SystemExit(f"error: {path} must be a JSON object")
+    return data
+
+
+def _require_known_schema(saved: dict, path: Path) -> None:
+    schema = saved.get("schema")
+    if schema not in SAVED_SCHEMAS:
+        raise SystemExit(
+            f"error: unknown saved experiment schema: {schema!r}; refusing to fall back"
+        )
+
+
+def _require_condition_identity(task_dir: Path, run_dir: Path, saved: dict) -> None:
+    """Refuse a resume whose directory, snapshot, provenance, and public record disagree.
+
+    Normalized history uses this same gate. There is no bypass.
+    """
+    on_disk = read_condition_v2(task_dir)
+    on_disk_id = condition_id_v2(on_disk)
+    if task_dir.name != on_disk_id:
+        raise SystemExit(
+            f"error: {task_dir} directory name {task_dir.name} does not match condition hash {on_disk_id}"
+        )
+    schema = on_disk["schema"].strip()
+    image = on_disk["image"].strip()
+    models = on_disk["models"]
+    if (
+        saved.get("schema") != schema
+        or saved.get("image") != image
+        or canonical_json(saved.get("models")) != models
+    ):
+        raise SystemExit(f"error: {task_dir} condition files do not match the saved experiment")
+    provenance_path = run_dir / "provenance.json"
+    public_path = run_dir / "experiment-public.json"
+    if not provenance_path.is_file() or not public_path.is_file():
+        raise SystemExit(
+            f"error: {run_dir} is missing provenance or experiment-public.json; refusing to resume"
+        )
+    provenance = _load_saved_json(provenance_path)
+    public = _load_saved_json(public_path)
+    if provenance.get("condition_schema") != schema or canonical_json(provenance.get("models")) != models:
+        raise SystemExit(f"error: {provenance_path} does not match the condition files")
+    recorded_image = provenance.get("image")
+    if isinstance(recorded_image, dict) and recorded_image.get("tag") not in (None, image):
+        raise SystemExit(f"error: {provenance_path} image tag does not match the condition")
+    if (
+        public.get("schema") != schema
+        or public.get("image") != image
+        or canonical_json(public.get("models")) != models
+    ):
+        raise SystemExit(f"error: {public_path} does not match the condition files")
+
+
+def _lineage_record(home: Home, tid: str, args: argparse.Namespace, prev: dict) -> dict:
+    """The run whose saved snapshot supplies locks: the named run, else the previous run."""
     if not getattr(args, "fresh", False) and getattr(args, "run_id", None):
         record = run_by_id(home, tid, args.run_id)
-        if record and record.get("engine_dir"):
-            saved = _read_json_object(Path(record["engine_dir"]) / "experiment.json")
-            if saved:
-                return saved
-    if prev.get("engine_dir"):
-        return _read_json_object(Path(prev["engine_dir"]) / "experiment.json")
+        if record and (Path(str(record.get("engine_dir") or "")) / "experiment.json").is_file():
+            return record
+    if prev.get("engine_dir") and (Path(str(prev.get("engine_dir"))) / "experiment.json").is_file():
+        return prev
     return {}
+
+
+def _load_lineage(record: dict) -> dict:
+    if not record:
+        return {}
+    path = Path(record["engine_dir"]) / "experiment.json"
+    saved = _load_saved_json(path)
+    _require_known_schema(saved, path)
+    run_dir = record.get("run_dir")
+    if run_dir:
+        task_dir = Path(run_dir).parent.parent
+        if (task_dir / "schema").is_file():
+            _require_condition_identity(task_dir, Path(run_dir), saved)
+    return saved
+
+
+def _lock_snapshot(home: Home, tid: str, args: argparse.Namespace, prev: dict) -> dict:
+    """Dependency locks come from the run being continued, or the previous run on --new."""
+    return _load_lineage(_lineage_record(home, tid, args, prev))
 
 
 def launch_experiment(
@@ -373,7 +467,11 @@ def launch_experiment(
         raise SystemExit(f"error: {image} has no native TUI command")
     lock_snapshot = _lock_snapshot(home, tid, args, prev)
     schema = LEGACY_SCHEMA if not getattr(args, "fresh", False) and lock_snapshot.get("schema") == LEGACY_SCHEMA else SCHEMA
+    declared_models = None
     if experiment_file is not None:
+        # The input version determines the condition version; never upgrade v1.
+        schema = experiment_file.condition_schema
+        declared_models = experiment_file.models
         model = experiment_file.models["main"]["id"]
         effort = experiment_file.models["main"]["effort"]
         roles = [
@@ -386,32 +484,56 @@ def launch_experiment(
         if not prompt.strip():
             raise SystemExit("error: prompt_file must contain a non-empty first prompt")
     else:
-        model = (args.model or "").strip() or str(prev.get("model") or "").strip()
-        effort = resolve_effort(args, prev) or ""
+        # A v4 lineage keeps its declared windows. Whitespace flags are not
+        # changes. A model ID with no unambiguous window requires an
+        # experiment-file; the CLI does not guess or downgrade to v3.
+        explicit_model = str(getattr(args, "model", None) or "").strip()
+        explicit_roles = _explicit_roles(args)
+        models_obj = lock_snapshot.get("models") if isinstance(lock_snapshot.get("models"), dict) else {}
+        main_slot = models_obj.get("main") if isinstance(models_obj.get("main"), dict) else {}
+        baseline = _lineage_record(home, tid, args, prev) or prev
+        model = explicit_model or str(main_slot.get("id") or baseline.get("model") or "").strip()
+        baseline_effort = str(main_slot.get("effort") or baseline.get("effort") or baseline.get("thinking") or "").strip()
+        effort = resolve_effort(args, {"effort": baseline_effort}) or ""
         if not model or not effort:
             raise SystemExit("error: experiments require --model provider/model and --effort")
         previous_effective = lock_snapshot
-        roles = list(getattr(args, "role", None) or [])
-        if not roles:
-            roles = [f"{name}={role['id']}:{role['effort']}" for name, role in (previous_effective.get("models", {}).get("roles") or {}).items()]
+        if lock_snapshot.get("schema") == CAPACITY_SCHEMA:
+            schema = CAPACITY_SCHEMA
+            try:
+                declared_models = derive_v4_models(
+                    models_obj, model=model, effort=effort, role_specs=explicit_roles or None,
+                )
+            except ExperimentError as exc:
+                raise SystemExit(f"error: {exc}") from exc
+            roles = []
+        else:
+            roles = list(explicit_roles)
+            if not roles:
+                roles = [
+                    f"{name}={role['id']}:{role['effort']}"
+                    for name, role in (models_obj.get("roles") or {}).items()
+                    if isinstance(role, dict)
+                ]
         if getattr(args, "mcp_file", None):
             mcp_input = json.loads(Path(args.mcp_file).read_text(encoding="utf-8"))
         else:
             mcp_input = previous_effective.get("mcp") or {"servers": []}
         providers = previous_effective.get("providers") or load_home_providers(home)
-        prompt = prompt_from_args(args, prev)
+        prompt_base = lock_snapshot.get("prompt") if isinstance(lock_snapshot.get("prompt"), str) else str(baseline.get("prompt") or "")
+        prompt = prompt_from_args(args, {"prompt": prompt_base})
     if effort and not manifest.effort:
         raise SystemExit(f"error: harness {harness} does not accept --effort")
     mcp_input = reuse_saved_locks(mcp_input, lock_snapshot)
     digest = image_digest(image)
-    if schema == SCHEMA:
+    if schema in CURRENT_SCHEMAS:
         mcp_condition(mcp_input)  # Reject unversioned sources before preparation.
         prior_record = (run_by_id(home, tid, args.run_id) if not getattr(args, "fresh", False) and getattr(args, "run_id", None) else prev) or {}
         prior_provenance = _read_json_object(Path(prior_record.get("run_dir", "/nonexistent")) / "provenance.json")
         if lock_snapshot.get("image") != image or (prior_provenance.get("image") or {}).get("id") != digest:
             for server in mcp_input.get("servers", []):
                 server.pop("prepared_sha256", None)
-    mcp_input = prepare_sources(mcp_input, home.root / "cache" / "mcp", image, image_id=digest if schema == SCHEMA else None)
+    mcp_input = prepare_sources(mcp_input, home.root / "cache" / "mcp", image, image_id=digest if schema in CURRENT_SCHEMAS else None)
     experiment, models = assemble_experiment(
         image=image,
         model=model,
@@ -420,6 +542,8 @@ def launch_experiment(
         mcp=mcp_input,
         providers=providers,
         legacy=schema == LEGACY_SCHEMA,
+        declared_models=declared_models,
+        schema=schema,
     )
     if not manifest.auth_schema:
         require_secrets(home, manifest.id, manifest.requires)
@@ -429,12 +553,12 @@ def launch_experiment(
         else {"skills": frozen.get("skills") or []}
     )
     checkouts = home.ensure_skill_checkouts(skill_config)
-    skill_text, skill_digest = skill_records(checkouts, strict=schema == SCHEMA)
+    skill_text, skill_digest = skill_records(checkouts, strict=schema in CURRENT_SCHEMAS)
     fetch = getattr(args, "fetch", None)
     pinned = resolve_mcp(mcp_input, legacy=schema == LEGACY_SCHEMA) if mcp_input.get("servers") else {"servers": []}
     experiment["mcp"] = pinned
     experiment["schema"] = schema
-    if schema == SCHEMA:
+    if schema in CURRENT_SCHEMAS:
         for server in pinned.get("servers", []):
             server.pop("content_sha256", None)
     files, cond = v2_files(
@@ -459,13 +583,14 @@ def launch_experiment(
     if not has_file_snapshot and prev.get("condition") == cond and prev.get("engine_dir") and not explicit_environment:
         old_snapshot = Path(prev["engine_dir"]) / "experiment.json"
         if old_snapshot.is_file():
-            old_environment = json.loads(old_snapshot.read_text(encoding="utf-8")).get("environment")
+            old_environment = _load_saved_json(old_snapshot).get("environment")
             if old_environment:
                 effective["environment"] = old_environment
                 cfg = {**cfg, **old_environment}
                 extras = [mount_from_record(m) for m in old_environment["mounts"]]
     if has_file_snapshot:
-        saved = json.loads(snapshot.read_text(encoding="utf-8"))
+        saved = _load_saved_json(snapshot)
+        _require_known_schema(saved, snapshot)
         if "environment" in saved:
             if explicit_environment and effective["environment"] != saved["environment"]:
                 raise SystemExit("error: run environment changed; use --new")
@@ -492,7 +617,7 @@ def launch_experiment(
             raise SystemExit("error: --fetch on an existing run requires --new")
         provenance_path = ref.run_dir / "provenance.json"
         if has_file_snapshot and provenance_path.is_file():
-            previous_provenance = json.loads(provenance_path.read_text(encoding="utf-8"))
+            previous_provenance = _load_saved_json(provenance_path)
             previous_image = previous_provenance.get("image") or {}
             if isinstance(previous_image, dict) and previous_image.get("id") != (digest or None):
                 raise SystemExit(
@@ -513,6 +638,8 @@ def launch_experiment(
         return 0
     task_dir = ref.run_dir.parent.parent
     if (task_dir / "schema").is_file():
+        if has_file_snapshot:
+            _require_condition_identity(task_dir, ref.run_dir, saved)
         if read_condition_v2(task_dir) != files:
             raise SystemExit(f"error: {task_dir} condition files do not match this run")
     if fetch:
@@ -542,7 +669,7 @@ def launch_experiment(
                     "preserve it and use --new for a separate run"
                 )
             staged = stage_mcp(mcp_input, mcp_dir, legacy=schema == LEGACY_SCHEMA)
-            if schema == SCHEMA:
+            if schema in CURRENT_SCHEMAS:
                 for server in staged.get("servers", []):
                     server.pop("content_sha256", None)
             if staged != pinned:
@@ -567,14 +694,14 @@ def launch_experiment(
         fetch_used=bool(fetch),
         provider_transport=experiment.get("providers"),
         experiment_input=(
-            {"schema": FILE_SCHEMA, "path": str(experiment_file.path)}
+            {"schema": experiment_file.schema, "path": str(experiment_file.path)}
             if experiment_file is not None
             else None
         ),
     )
     provenance["schema_version"] = 2
     provenance["condition_schema"] = schema
-    if schema == SCHEMA:
+    if schema in CURRENT_SCHEMAS:
         provenance["mcp_preparation"] = [{"name": item["name"], "prepared_sha256": item["prepared_sha256"]} for item in pinned.get("servers", [])]
     provenance["behavior"] = "image-native-not-a-condition-factor"
     provenance["models"] = models
@@ -624,13 +751,13 @@ def launch_experiment(
         condition=cond,
         prompt=prompt or None,
         experiment_input=(
-            {"schema": FILE_SCHEMA, "path": str(experiment_file.path)}
+            {"schema": experiment_file.schema, "path": str(experiment_file.path)}
             if experiment_file is not None
             else None
         ),
     )
-    skill_metadata = [item for checkout in checkouts for item in discover_skills(checkout, kind="runtime", include_digest=schema != SCHEMA)]
-    if schema == SCHEMA:
+    skill_metadata = [item for checkout in checkouts for item in discover_skills(checkout, kind="runtime", include_digest=schema not in CURRENT_SCHEMAS)]
+    if schema in CURRENT_SCHEMAS:
         for item in skill_metadata:
             item.pop("digest", None)
     write_skills_lock(
@@ -726,9 +853,10 @@ def cmd_up(args: argparse.Namespace) -> int:
                 "error: the previous run used --experiment-file; pass that file again for up/--new "
                 "or use a separate target for legacy CLI factors"
             )
+        factor = _lineage_record(home, tid, args, prev) or prev
         harness = home.resolve_harness_name(
             getattr(args, "harness", None),
-            previous=str(prev.get("harness") or "") or None,
+            previous=str(factor.get("harness") or "") or None,
         )
         image = configured_harnesses[harness]
         manifest = read_manifest(image)
@@ -737,9 +865,10 @@ def cmd_up(args: argparse.Namespace) -> int:
     if experiment_file is not None:
         cfg = {**cfg, **experiment_file.environment}
     frozen = cfg
-    previous_path = Path(prev.get("engine_dir", "/nonexistent")) / "experiment.json"
+    factor = _lineage_record(home, tid, args, prev) or prev
+    previous_path = Path(factor.get("engine_dir", "/nonexistent")) / "experiment.json"
     if experiment_file is None and previous_path.is_file():
-        previous_skills = json.loads(previous_path.read_text(encoding="utf-8")).get("skills")
+        previous_skills = _load_saved_json(previous_path).get("skills")
         if isinstance(previous_skills, dict):
             frozen = {**cfg, "skills": previous_skills.get("sources", [])}
     cfg = {
