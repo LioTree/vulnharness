@@ -19,6 +19,7 @@ from cli.condition import skill_records
 from cli.experiment import (
     SCHEMA,
     CAPACITY_SCHEMA,
+    STRICT_SCHEMA,
     CURRENT_SCHEMAS,
     LEGACY_SCHEMA,
     SAVED_SCHEMAS,
@@ -26,6 +27,7 @@ from cli.experiment import (
     canonical_json,
     condition_id_v2,
     derive_v4_models,
+    derive_v5_models,
     loads_strict_json,
     mcp_condition,
     read_condition_v2,
@@ -472,33 +474,50 @@ def launch_experiment(
         # The input version determines the condition version; never upgrade v1.
         schema = experiment_file.condition_schema
         declared_models = experiment_file.models
-        model = experiment_file.models["main"]["id"]
-        effort = experiment_file.models["main"]["effort"]
-        roles = [
-            f"{name}={role['id']}:{role['effort']}"
-            for name, role in experiment_file.models["roles"].items()
-        ]
+        main_slot = experiment_file.models["main"]
+        if schema == STRICT_SCHEMA:
+            model = main_slot["model"]
+            effort = main_slot["effort"]
+            roles = []
+        else:
+            model = main_slot["id"]
+            effort = main_slot["effort"]
+            roles = [
+                f"{name}={role['id']}:{role['effort']}"
+                for name, role in experiment_file.models["roles"].items()
+            ]
         mcp_input = experiment_file.mcp
         providers = experiment_file.providers
         prompt = experiment_file.prompt
         if not prompt.strip():
             raise SystemExit("error: prompt_file must contain a non-empty first prompt")
     else:
-        # A v4 lineage keeps its declared windows. Whitespace flags are not
-        # changes. A model ID with no unambiguous window requires an
-        # experiment-file; the CLI does not guess or downgrade to v3.
+        # A v4/v5 lineage keeps its declared windows. Whitespace flags are not
+        # changes. A model with no unambiguous window requires an experiment
+        # file; the CLI does not guess or downgrade to a capacity-free schema.
         explicit_model = str(getattr(args, "model", None) or "").strip()
         explicit_roles = _explicit_roles(args)
         models_obj = lock_snapshot.get("models") if isinstance(lock_snapshot.get("models"), dict) else {}
         main_slot = models_obj.get("main") if isinstance(models_obj.get("main"), dict) else {}
         baseline = _lineage_record(home, tid, args, prev) or prev
-        model = explicit_model or str(main_slot.get("id") or baseline.get("model") or "").strip()
+        model = explicit_model or str(main_slot.get("model") or main_slot.get("id") or baseline.get("model") or "").strip()
         baseline_effort = str(main_slot.get("effort") or baseline.get("effort") or baseline.get("thinking") or "").strip()
         effort = resolve_effort(args, {"effort": baseline_effort}) or ""
         if not model or not effort:
-            raise SystemExit("error: experiments require --model provider/model and --effort")
+            raise SystemExit("error: experiments require --model model and --effort")
         previous_effective = lock_snapshot
-        if lock_snapshot.get("schema") == CAPACITY_SCHEMA:
+        if lock_snapshot.get("schema") == STRICT_SCHEMA:
+            schema = STRICT_SCHEMA
+            try:
+                declared_models = derive_v5_models(
+                    models_obj, model=model, effort=effort, role_specs=explicit_roles or None,
+                )
+            except ExperimentError as exc:
+                raise SystemExit(f"error: {exc}") from exc
+            model = declared_models["main"]["model"]
+            effort = declared_models["main"]["effort"]
+            roles = []
+        elif lock_snapshot.get("schema") == CAPACITY_SCHEMA:
             schema = CAPACITY_SCHEMA
             try:
                 declared_models = derive_v4_models(

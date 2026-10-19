@@ -10,7 +10,7 @@ See [experiment input](experiment-file.md) for the user-authored JSON.
 | Follow-up | Same TUI/session | Same TUI/thread | Same TUI/session |
 | MCP registration | Generated list and native extension | Generated native TOML | Generated native JSON |
 | Main model/effort | Config + native events | Config + native rollout | Config + native messages |
-| Explicit v4 context | `contextWindow`; native output | Catalog `context_window` + `max_context_window`; native output | `limit.context`; copy resolved native output |
+| Explicit v4/v5 context | `contextWindow`; native output | Catalog `context_window` + `max_context_window`; native output | `limit.context`; copy resolved native output |
 | Required child route | Native model restriction | Native model catalog and default child model | Native agent configuration |
 | Credentials | Shared API-key document | Shared API-key document | Shared API-key document |
 
@@ -21,10 +21,13 @@ credential schema, skills location and trace locations. Official manifests use
 `contract: "v3"`: this is a wire-contract revision, not a product edition.
 `vulnharness.experiment/v3` identifies capacity-free six-file conditions;
 `/v4` adds required hashed per-model capacity from experiment-file/v2.
+`/v5` adds the strict provider identity from experiment-file/v3: the hashed
+`models` document contains the declared upstream `https` endpoint and `wire`,
+while the local route alias and actual dial `base_url` remain run provenance.
 Input v1 and a fresh CLI start remain on `/v3`; no capacity is inferred.
-Continuing `/v4` retains the declared window of each existing model ID and
-rejects a new model ID instead of guessing or downgrading.
-Historical four-file and `/v2` records remain readable and unchanged. These values
+Continuing `/v4`/`/v5` retains the declared window of each existing model name
+and rejects a new model without a declaration instead of guessing or downgrading.
+Historical four-file and `/v2`, `/v3`, `/v4` records remain readable and unchanged. These values
 are not rewritten in stored records. Retired ACP manifests can be inspected for
 historical evidence, but cannot launch new or resumed runs.
 
@@ -65,9 +68,15 @@ An external gateway owns OAuth refresh. `auth-migrate` preserves original profil
 
 MCP is a separate condition factor. The relay must observe real `initialize` and
 `tools/list` responses from this session; a leftover log or synthetic list is not
-verification. Unsupported model routes, transports, or v4 capacity fields fail before the
-first prompt. A v4 adapter must apply the declared context window for every
-model or refuse the run; it may not substitute catalog windows. Output limits,
+verification. Unsupported model routes, transports, or v4/v5 capacity fields fail before the
+first prompt. A v4/v5 adapter must apply the declared context window for every
+model or refuse the run; it may not substitute catalog windows. For v5, all
+three adapters emit the fixed native provider key `vulnharness`; the route alias
+is only a host credential/transport selector and changing it must not change
+native configuration or behavior. Pi/Codex require `responses`; OpenCode's
+pinned openai-compatible provider requires `chat_completions`. The declared wire
+is hashed, and an adapter rejects a wire it cannot represent. A dial/upstream
+mismatch requires explicit gateway metadata. Output limits,
 safety margins, compaction and overflow recovery remain native policy.
 OpenCode's schema requires an output field with context, so its adapter resolves
 and copies the native output metadata without model inference. It does not

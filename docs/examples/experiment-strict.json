@@ -1,0 +1,39 @@
+{
+  "schema": "vulnharness.experiment-file/v3",
+  "image": "example-codex-image:immutable-tag",
+  "models": {
+    "main": {
+      "model": "example-model",
+      "effort": "xhigh",
+      "capacity": {
+        "context_tokens": 128000
+      }
+    },
+    "roles": {
+      "subagent": {
+        "model": "example-model",
+        "effort": "xhigh",
+        "required": true,
+        "capacity": {
+          "context_tokens": 128000
+        }
+      }
+    }
+  },
+  "prompt_file": "prompt.md",
+  "skills": [],
+  "mcp": {
+    "servers": []
+  },
+  "providers": {
+    "local-route": {
+      "base_url": "http://gateway:8317/v1",
+      "wire": "responses",
+      "upstream_base_url": "https://api.example.com/v1",
+      "gateway": {
+        "name": "local-gateway",
+        "version": "v1"
+      }
+    }
+  }
+}

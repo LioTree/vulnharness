@@ -2,14 +2,16 @@
 
 `vulnharness up --experiment-file FILE` is the user-editable entry point for the
 experiment inputs with defined, cross-image semantics. It accepts strict
-UTF-8 JSON with schema `vulnharness.experiment-file/v1` or
-`vulnharness.experiment-file/v2`. JSON is intentional:
+UTF-8 JSON with schema `vulnharness.experiment-file/v1`,
+`vulnharness.experiment-file/v2`, or `vulnharness.experiment-file/v3`. JSON is intentional:
 it matches the machine records and condition files and has no YAML aliases or
 implicit scalar conversions.
 
 Input `/v1` compiles into `vulnharness.experiment/v3`; input `/v2` compiles
-into `vulnharness.experiment/v4` with explicit model capacity. Both use the
-same six condition files (`schema`, `image`, `models`, `prompt.md`, `skills`,
+into `vulnharness.experiment/v4` with explicit model capacity. Input `/v3`
+compiles into the strict `vulnharness.experiment/v5`, whose provider identity is
+the declared upstream endpoint; v1/v2 remain readable for historical inputs.
+All use the same six condition files (`schema`, `image`, `models`, `prompt.md`, `skills`,
 `mcp`) and exact-byte hashing. Existing inputs are never silently upgraded.
 Those condition files remain authoritative. The input JSON itself, provider endpoints, source
 paths, credentials, runtime, and image digest are not added to the condition
@@ -18,7 +20,7 @@ hash.
 ## Example
 
 See the capacity-free [v1 example](examples/experiment.json), the explicit-capacity
-[v2 example](examples/experiment-capacity.json), and their sibling prompt. The v1 example uses a fixed npm filesystem MCP;
+[v2 example](examples/experiment-capacity.json), the strict [v3 example](examples/experiment-strict.json), and their sibling prompt. The v1 example uses a fixed npm filesystem MCP;
 replace its `skills` list with the repositories or local checkouts
 for your experiment. Keep the input file and prompt outside the source target
 directory so the harness cannot read them through `/workspace/target`.
@@ -39,14 +41,15 @@ file owns the condition inputs below.
 
 ## Fields and path rules
 
-- `schema`: `vulnharness.experiment-file/v1` (no capacity) or
-  `vulnharness.experiment-file/v2` (required capacity).
+- `schema`: `vulnharness.experiment-file/v1` (no capacity),
+  `vulnharness.experiment-file/v2` (required capacity), or
+  `vulnharness.experiment-file/v3` (strict provider identity and required capacity).
 - `image`: exact configured image tag; it is written unchanged to the
   `image` condition file.
-- `models.main`: `id` (`provider/model`), `effort`, and in input `/v2`,
-  `capacity` (see below).
-- `models.roles.subagent` (optional): one required `id`, `effort`,
-  `required: true`, and in input `/v2`, `capacity`. This pins only the native
+- `models.main`: `id` (`provider/model`) in `/v1` and `/v2`, or `model` (the
+  exact model name) in `/v3`; `effort`; and `capacity` in `/v2` and `/v3`.
+- `models.roles.subagent` (optional): one required `id` in `/v1`/`/v2` or
+  `model` in `/v3`, `effort`, `required: true`, and `capacity` in `/v2`/`/v3`. This pins only the native
   child model/effort/capacity route; it does not define portable agent behavior.
 - `prompt_file`: the literal first prompt. No harness template expansion or
   variable substitution occurs.
@@ -63,16 +66,78 @@ file owns the condition inputs below.
   freezes the resulting `package-lock` (`resolved` URL plus `integrity`) into
   the MCP condition. `npx`, `@latest`, and version ranges are rejected. Only
   `VULNHARNESS_MCP_LOG` is accepted in `env`.
-- `providers`: exactly the providers used by the model routes, with `base_url`
-  and the currently supported `wire: "responses"`. Endpoint URLs cannot
-  contain credentials, query strings, or fragments. Optional `gateway`
-  metadata (`name`, `version`, `routing`) may identify an external gateway; it
-  is recorded, not hashed. These transport values are recorded in run
-  provenance, not hashed into the condition. In file mode they are authoritative.
-  CLI mode uses the previous run snapshot, then `config.json` `providers`, then
-  the legacy `providers.json`.
+- `providers` in `/v1` and `/v2`: exactly the providers used by the model
+  routes, with `base_url` and `wire: "responses"`. Endpoint URLs cannot contain
+  credentials, query strings, or fragments. Optional `gateway` metadata
+  (`name`, `version`, `routing`) may identify an external gateway; it is
+  recorded, not hashed.
+- `providers` in `/v3`: exactly one entry. `base_url` is the actual dial URL;
+  `upstream_base_url` is the required declared provider endpoint and is part of
+  the condition identity; `wire` must be `responses` or `chat_completions`;
+  optional `gateway` has `name` and `version`. `gateway` is required whenever the
+  normalized dial `base_url` differs from `upstream_base_url`. The map key is a local route alias for credentials and
+  native configuration, not provider identity. Dial URL, alias, and gateway
+  metadata are provenance, not hashed. `upstream_base_url` must be a public
+  `https` DNS URL without credentials, query, fragment, IP literal, localhost,
+  or a single-label/private host.
+
+These transport values are recorded in run provenance. In file mode they are
+  authoritative. CLI mode uses the previous run snapshot, then `config.json`
+  `providers`, then the legacy `providers.json`.
 - `environment` (optional): `runtime`, `extra_hosts`, and `mounts`. These are
   not condition factors. Supplying them is an explicit environment choice.
+
+### Strict provider identity (input v3 / condition v5)
+
+The hashed `models` document has this shape:
+
+```json
+{
+  "provider": {
+    "upstream_base_url": "https://api.x.ai/v1",
+    "wire": "responses"
+  },
+  "main": {
+    "model": "grok-4.6",
+    "effort": "xhigh",
+    "capacity": {"context_tokens": 128000}
+  },
+  "roles": {
+    "subagent": {
+      "model": "grok-4.6",
+      "effort": "xhigh",
+      "required": true,
+      "capacity": {"context_tokens": 128000}
+    }
+  }
+}
+```
+
+The route alias (`providers.<alias>`), the actual dial `base_url`, and the
+optional gateway name/version are execution transport/provenance. They are
+not in the condition hash. All three adapters use the fixed native provider key
+`vulnharness`; changing only the route alias must not change native behavior.
+The declared upstream endpoint and `wire` are hashed because they change which
+service/protocol receives the model request. The submitter is responsible for
+the declaration; this is a grouping identity, not proof of the actual upstream.
+A gateway that hides the upstream cannot make a formal v5 run with a guessed
+URL. Local/private model endpoints are outside the v5 contract. An invalid
+dial URL is rejected; a syntactically non-canonical dial is normalized. A
+dial/upstream mismatch without gateway metadata is rejected; the gateway
+remains provenance, not a hashed factor.
+
+`upstream_base_url` normalization is syntactic only: lowercase scheme/host,
+drop a default `:443`, strip repeated trailing slashes, and preserve path case.
+DNS resolution, IP/name equivalence, and CDN aliasing are deliberately not
+applied. Dot path segments, userinfo, query strings, fragments and control
+characters are rejected.
+
+All three adapters can run v5, but they must declare the wire they actually use:
+Pi and Codex accept `responses`; OpenCode's pinned `@ai-sdk/openai-compatible`
+provider accepts `chat_completions`. An adapter rejects a wire it cannot
+represent, and the wire is hashed. Pi also cannot represent a colon in a differing
+required child model name, so that combination fails closed. These are explicit
+supported-subset limits, not claims of universal protocol equivalence.
 
 ### Explicit model context (input v2 / condition v4)
 
@@ -90,11 +155,13 @@ input plus output below this number. It must be a positive JSON integer, not
 bool, null, zero, or a string. The same full model ID must have identical capacity
 in main and child slots, even at different efforts. The canonical `models`
 JSON, including the context number, is hashed. No catalog window is substituted.
-Input `/v1` rejects capacity. A fresh CLI start is capacity-free `/v3` and does not infer a window.
-Continuing a `/v4` snapshot keeps that schema. `--model`, `--effort`, `--thinking`, and `--role`
+Input `/v1` rejects capacity. A fresh CLI start without an experiment file is capacity-free `/v3` and does not infer a window.
+Continuing a `/v4` or `/v5` snapshot keeps that schema; v5 inherits capacity by
+exact model name and requires the existing provider identity. `--model`, `--effort`, `--thinking`, and `--role`
 may change an existing slot, including whitespace-only flags, but each full model ID keeps the
 window already declared for that ID. A model ID with no single declared window is rejected;
-pass an experiment-file. The CLI does not guess a window or downgrade `/v4` to `/v3`.
+pass an experiment-file. The CLI does not guess a window or downgrade `/v4`/`/v5`
+to `/v3`.
 
 Output limits deliberately remain the pinned Harness's native policy. The v4
 input rejects `max_output_tokens` rather than accepting an unenforced setting.
@@ -108,6 +175,8 @@ All adapters apply context to every declared catalog model or refuse the run:
   Native safety margins, compaction rules, output behavior, and the complete
   upstream instruction template remain intact. A declared 500000 yields the
   pinned version's 475000 effective window, not a second external capacity.
+- v5 applies the same capacity rules with exact model names; the route alias is
+  not used as provider identity.
 - OpenCode writes `limit.context`. Its pinned schema also requires `output`,
   so the adapter first resolves native model metadata **without generation**
   and copies the original `limit.output`. For the custom Grok route that value
@@ -119,7 +188,8 @@ not additional algorithm changes. Before running, verify the selected windows
 leave usable space under each native reserve/output policy; a positive integer
 alone does not prove every small window is operationally usable.
 
-v3 retains its previous behavior. Historical records may be normalized only
+v3 retains its previous behavior. v5 uses the strict provider identity above;
+historical records may be normalized only
 with original conditions/hashes and actual execution image IDs preserved in a
 migration audit; renaming does not itself prove behavioral equivalence.
 

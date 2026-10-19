@@ -11,6 +11,7 @@ from typing import Any
 from cli.experiment import (
     SCHEMA,
     CAPACITY_SCHEMA,
+    STRICT_SCHEMA,
     ExperimentError,
     condition_bodies_v2,
     condition_id_v2,
@@ -19,6 +20,7 @@ from cli.experiment import (
     parse_role,
     pin_mcp,
     reject_behavior,
+    strict_models_document,
 )
 from cli.home import Home
 
@@ -43,7 +45,21 @@ def assemble_experiment(
         if name in role_map:
             raise ExperimentError(f"duplicate role {name}")
         role_map[name] = role
-    if declared_models is not None:
+    if schema == STRICT_SCHEMA:
+        if declared_models is None:
+            raise ExperimentError("experiment/v5 requires a v3 experiment file with provider identity")
+        if not isinstance(providers, dict) or len(providers) != 1:
+            raise ExperimentError("experiment/v5 requires exactly one provider entry")
+        provider_alias, transport = next(iter(providers.items()))
+        provider_identity = {
+            "upstream_base_url": str(transport.get("upstream_base_url") or ""),
+            "wire": str(transport.get("wire") or ""),
+        }
+        if declared_models.get("provider") != provider_identity:
+            raise ExperimentError("declared v5 provider identity does not match the provider transport")
+        models = declared_models
+        provider = provider_alias
+    elif declared_models is not None:
         main = declared_models["main"]
         models = models_document(
             main["id"], main["effort"], declared_models.get("roles"),
@@ -53,9 +69,13 @@ def assemble_experiment(
         if schema == CAPACITY_SCHEMA:
             raise ExperimentError("experiment/v4 requires explicit declared model capacity")
         models = models_document(model, effort, role_map)
-    provider = models["main"]["id"].partition("/")[0]
-    if provider not in providers:
-        raise ExperimentError(f"provider {provider!r} is not in the provider transport")
+    if schema == STRICT_SCHEMA:
+        if provider not in providers:
+            raise ExperimentError(f"provider {provider!r} is not in the provider transport")
+    else:
+        provider = models["main"]["id"].partition("/")[0]
+        if provider not in providers:
+            raise ExperimentError(f"provider {provider!r} is not in the provider transport")
     pinned = pin_mcp(mcp, legacy=legacy)
     experiment = {
         "schema": schema,
@@ -199,7 +219,7 @@ def public_experiment(experiment: dict[str, Any]) -> dict[str, Any]:
         **({key: experiment[key] for key in ("prompt", "skills", "environment", "mcp_recording") if key in experiment}),
         "providers": experiment.get("providers") or {},
         "behavior": "image-native-not-a-condition-factor",
-        "condition_note": "provider endpoint is recorded on the run and is not part of the condition hash",
+        "condition_note": "provider dial endpoint is recorded on the run; in v5 only the declared upstream identity is part of the condition hash",
     }
 
 
