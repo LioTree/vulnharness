@@ -70,12 +70,13 @@ MCP is a separate condition factor. The relay must observe real `initialize` and
 `tools/list` responses from this session; a leftover log or synthetic list is not
 verification. Unsupported model routes, transports, or v4/v5 capacity fields fail before the
 first prompt. A v4/v5 adapter must apply the declared context window for every
-model or refuse the run; it may not substitute catalog windows. For v5, Pi
-and Codex emit the fixed native provider key `vulnharness`; the route alias is
-only a host credential/transport selector and changing it must not change
-native configuration or behavior. OpenCode is outside the v5 supported subset:
-its pinned openai-compatible provider sends chat-completions, so it rejects
-v5 instead of hashing a false `responses` wire. Output limits,
+model or refuse the run; it may not substitute catalog windows. For v5, all
+three adapters emit the fixed native provider key `vulnharness`; the route alias
+is only a host credential/transport selector and changing it must not change
+native configuration or behavior. Pi/Codex require `responses`; OpenCode's
+pinned openai-compatible provider requires `chat_completions`. The declared wire
+is hashed, and an adapter rejects a wire it cannot represent. A dial/upstream
+mismatch requires explicit gateway metadata. Output limits,
 safety margins, compaction and overflow recovery remain native policy.
 OpenCode's schema requires an output field with context, so its adapter resolves
 and copies the native output metadata without model inference. It does not

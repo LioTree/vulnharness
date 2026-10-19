@@ -304,37 +304,43 @@ def _public_host(host: str) -> bool:
     return True
 
 
-def _public_https_url(raw: Any, label: str) -> str:
-    """Validate and canonically normalize a declared upstream endpoint."""
+def _endpoint_identity(raw: Any, label: str, *, public_https: bool = False) -> str:
+    """Normalize a dial or declared endpoint without DNS or transport inference."""
     text = _text(raw, label)
     try:
         parsed = urlsplit(text)
         port = parsed.port
     except ValueError as exc:
         raise ExperimentError(f"{label} is not a valid URL") from exc
-    host = parsed.hostname
     if (
-        parsed.scheme != "https"
-        or not host
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
         or "?" in text
         or "#" in text
-        or any(char.isspace() for char in text)
+        or any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in text)
         or port == 0
     ):
         raise ExperimentError(
-            f"{label} must be an https URL without credentials, query, fragment, or port 0"
+            f"{label} must be an http(s) URL without credentials, query, fragment, or control characters"
         )
-    normalized_host = host.lower().rstrip(".")
-    if not _public_host(normalized_host):
-        raise ExperimentError(f"{label} must use a public DNS hostname")
-    netloc = normalized_host if port in (None, 443) else f"{normalized_host}:{port}"
+    host = parsed.hostname.lower().rstrip(".")
+    if public_https:
+        if parsed.scheme != "https":
+            raise ExperimentError(f"{label} must use https")
+        if not _public_host(host):
+            raise ExperimentError(f"{label} must use a public DNS hostname")
+    default = {"http": 80, "https": 443}[parsed.scheme]
+    netloc = host if port in (None, default) else f"{host}:{port}"
     path = (parsed.path or "").rstrip("/")
     if any(segment in {".", ".."} for segment in path.split("/")):
         raise ExperimentError(f"{label} path must not contain dot segments")
-    return urlunsplit(("https", netloc, path, "", ""))
+    return urlunsplit((parsed.scheme, netloc, path, "", ""))
 
+
+def _public_https_url(raw: Any, label: str) -> str:
+    return _endpoint_identity(raw, label, public_https=True)
 
 def _strict_provider_transport(raw: Any) -> dict[str, dict[str, Any]]:
     data = _object(raw, "providers")
@@ -346,35 +352,21 @@ def _strict_provider_transport(raw: Any) -> dict[str, dict[str, Any]]:
     entry = _object(raw_entry, f"providers.{alias}")
     _keys(entry, required={"base_url", "wire", "upstream_base_url"}, optional={"gateway"}, label=f"providers.{alias}")
     base_url = _text(entry["base_url"], f"providers.{alias}.base_url")
-    try:
-        parsed = urlsplit(base_url)
-        parsed.port
-    except ValueError as exc:
-        raise ExperimentError(f"providers.{alias}.base_url is not a valid URL") from exc
-    if (
-        parsed.scheme not in {"http", "https"}
-        or not parsed.hostname
-        or parsed.username
-        or parsed.password
-        or parsed.query
-        or parsed.fragment
-        or any(char.isspace() for char in base_url)
-    ):
-        raise ExperimentError(
-            f"providers.{alias}.base_url must be an http(s) URL without credentials, query, or fragment"
-        )
+    dial_identity = _endpoint_identity(base_url, f"providers.{alias}.base_url")
     wire = _text(entry["wire"], f"providers.{alias}.wire")
-    if wire != "responses":
+    if wire not in {"responses", "chat_completions"}:
         raise ExperimentError(
-            f"provider wire {wire!r} is unsupported by the adapters; expected 'responses'"
+            f"provider wire {wire!r} is unsupported; expected 'responses' or 'chat_completions'"
         )
+    upstream = _public_https_url(
+        entry["upstream_base_url"], f"providers.{alias}.upstream_base_url"
+    )
     result: dict[str, Any] = {
         "base_url": base_url,
         "wire": wire,
-        "upstream_base_url": _public_https_url(
-            entry["upstream_base_url"], f"providers.{alias}.upstream_base_url"
-        ),
+        "upstream_base_url": upstream,
     }
+    gateway = None
     if "gateway" in entry:
         gateway = _object(entry["gateway"], f"providers.{alias}.gateway")
         _keys(gateway, required={"name", "version"}, label=f"providers.{alias}.gateway")
@@ -382,6 +374,10 @@ def _strict_provider_transport(raw: Any) -> dict[str, dict[str, Any]]:
             key: _text(gateway[key], f"providers.{alias}.gateway.{key}")
             for key in ("name", "version")
         }
+    if dial_identity != upstream and gateway is None:
+        raise ExperimentError(
+            f"providers.{alias}.gateway is required when base_url differs from upstream_base_url"
+        )
     return {alias: result}
 
 

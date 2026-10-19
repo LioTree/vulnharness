@@ -592,6 +592,7 @@ class V4CliDerivationTest(ExperimentFileCliTest):
                         "base_url": "http://grok-oauth:8317/v1",
                         "wire": "responses",
                         "upstream_base_url": "https://api.x.ai/v1",
+                        "gateway": {"name": "grok-oauth", "version": "v8"},
                     }
                 },
             }
@@ -612,6 +613,7 @@ class V4CliDerivationTest(ExperimentFileCliTest):
                     "base_url": "http://other-gateway:9000/v1",
                     "wire": "responses",
                     "upstream_base_url": "https://api.x.ai/v1",
+                    "gateway": {"name": "other-gateway", "version": "v9"},
                 }
             }
             (home / "auth.json").write_text(json.dumps({"schema": "vulnharness.auth/v1", "providers": {"renamed-route": {"type": "api_key", "key": "fixture-key"}}}))

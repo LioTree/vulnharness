@@ -73,8 +73,9 @@ file owns the condition inputs below.
   recorded, not hashed.
 - `providers` in `/v3`: exactly one entry. `base_url` is the actual dial URL;
   `upstream_base_url` is the required declared provider endpoint and is part of
-  the condition identity; `wire` must be `responses`; optional `gateway` has
-  `name` and `version`. The map key is a local route alias for credentials and
+  the condition identity; `wire` must be `responses` or `chat_completions`;
+  optional `gateway` has `name` and `version`. `gateway` is required whenever the
+  normalized dial `base_url` differs from `upstream_base_url`. The map key is a local route alias for credentials and
   native configuration, not provider identity. Dial URL, alias, and gateway
   metadata are provenance, not hashed. `upstream_base_url` must be a public
   `https` DNS URL without credentials, query, fragment, IP literal, localhost,
@@ -120,7 +121,9 @@ The declared upstream endpoint and `wire` are hashed because they change which
 service/protocol receives the model request. The submitter is responsible for
 the declaration; this is a grouping identity, not proof of the actual upstream.
 A gateway that hides the upstream cannot make a formal v5 run with a guessed
-URL. Local/private model endpoints are outside the v5 contract.
+URL. Local/private model endpoints are outside the v5 contract. A
+non-canonical dial URL or a dial/upstream mismatch without gateway metadata is
+rejected; the gateway remains provenance, not a hashed factor.
 
 `upstream_base_url` normalization is syntactic only: lowercase scheme/host,
 drop a default `:443`, strip repeated trailing slashes, and preserve path case.
@@ -128,12 +131,12 @@ DNS resolution, IP/name equivalence, and CDN aliasing are deliberately not
 applied. Dot path segments, userinfo, query strings, fragments and control
 characters are rejected.
 
-The v5 supported subset is Pi and Codex. The pinned OpenCode adapter uses
-`@ai-sdk/openai-compatible`, which sends chat-completions; it refuses v5 rather
-than hashing `wire: responses` for a different request protocol. Pi also cannot
-represent a colon in a differing required child model name, so that combination
-fails closed. These are explicit supported-subset limits, not claims of universal
-harness parity.
+All three adapters can run v5, but they must declare the wire they actually use:
+Pi and Codex accept `responses`; OpenCode's pinned `@ai-sdk/openai-compatible`
+provider accepts `chat_completions`. An adapter rejects a wire it cannot
+represent, and the wire is hashed. Pi also cannot represent a colon in a differing
+required child model name, so that combination fails closed. These are explicit
+supported-subset limits, not claims of universal protocol equivalence.
 
 ### Explicit model context (input v2 / condition v4)
 

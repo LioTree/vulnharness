@@ -443,6 +443,30 @@ class StrictV5ExperimentFileTest(unittest.TestCase):
             with self.assertRaisesRegex(ExperimentError, "exactly one provider"):
                 self.compiled(root, data)
 
+    def test_v5_accepts_chat_completions_wire(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = strict_document(root)
+            data["providers"]["grok-oauth"]["wire"] = "chat_completions"
+            loaded, files, _ = self.compiled(root, data)
+            self.assertEqual(loaded.models["provider"]["wire"], "chat_completions")
+            self.assertIn('"wire":"chat_completions"', files["models"])
+            with self.assertRaisesRegex(ExperimentError, "unsupported"):
+                data["providers"]["grok-oauth"]["wire"] = "grpc"
+                self.compiled(root, data)
+
+    def test_v5_requires_gateway_when_dial_differs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = strict_document(root)
+            del data["providers"]["grok-oauth"]["gateway"]
+            with self.assertRaisesRegex(ExperimentError, "gateway is required"):
+                self.compiled(root, data)
+            data["providers"]["grok-oauth"]["base_url"] = "https://api.example.com/v1"
+            loaded, _, _ = self.compiled(root, data)
+            self.assertEqual(loaded.providers["grok-oauth"]["upstream_base_url"], "https://api.example.com/v1")
+            self.assertNotIn("gateway", loaded.providers["grok-oauth"])
+
     def test_v5_upstream_normalization_is_idempotent(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
