@@ -121,9 +121,10 @@ The declared upstream endpoint and `wire` are hashed because they change which
 service/protocol receives the model request. The submitter is responsible for
 the declaration; this is a grouping identity, not proof of the actual upstream.
 A gateway that hides the upstream cannot make a formal v5 run with a guessed
-URL. Local/private model endpoints are outside the v5 contract. A
-non-canonical dial URL or a dial/upstream mismatch without gateway metadata is
-rejected; the gateway remains provenance, not a hashed factor.
+URL. Local/private model endpoints are outside the v5 contract. An invalid
+dial URL is rejected; a syntactically non-canonical dial is normalized. A
+dial/upstream mismatch without gateway metadata is rejected; the gateway
+remains provenance, not a hashed factor.
 
 `upstream_base_url` normalization is syntactic only: lowercase scheme/host,
 drop a default `:443`, strip repeated trailing slashes, and preserve path case.

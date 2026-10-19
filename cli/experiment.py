@@ -280,7 +280,7 @@ def strict_models_document(
 
 def _strict_capacity_index(models: dict[str, Any]) -> dict[str, dict[str, int]]:
     provider = models.get("provider") if isinstance(models, dict) else None
-    if not isinstance(provider, dict) or provider.get("wire") != "responses":
+    if not isinstance(provider, dict) or provider.get("wire") not in {"responses", "chat_completions"}:
         raise ExperimentError("saved v5 models are missing the provider contract")
     main = models.get("main")
     if not isinstance(main, dict):

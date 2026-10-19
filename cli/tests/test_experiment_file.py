@@ -455,6 +455,18 @@ class StrictV5ExperimentFileTest(unittest.TestCase):
                 data["providers"]["grok-oauth"]["wire"] = "grpc"
                 self.compiled(root, data)
 
+    def test_v5_derive_accepts_chat_completions(self):
+        from cli.experiment import derive_v5_models
+        models = {
+            "provider": {"upstream_base_url": "https://api.example.com/v1", "wire": "chat_completions"},
+            "main": {"model": "example-model", "effort": "low", "capacity": {"context_tokens": 128000}},
+            "roles": {},
+        }
+        derived = derive_v5_models(models, model="example-model", effort="high", role_specs=None)
+        self.assertEqual(derived["provider"], models["provider"])
+        self.assertEqual(derived["main"]["effort"], "high")
+        self.assertEqual(derived["main"]["capacity"], {"context_tokens": 128000})
+
     def test_v5_requires_gateway_when_dial_differs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
