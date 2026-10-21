@@ -30,3 +30,49 @@ class ComposeSerializationTest(unittest.TestCase):
             self.assertIn('/workspace/evidence # draft $${NAME}',mounts)
             self.assertFalse(mounts['/workspace/artifacts']['read_only'])
             self.assertTrue(mounts['/workspace/artifacts']['bind']['create_host_path'])
+
+
+class MountReservationTest(unittest.TestCase):
+    def test_target_ancestors_descendants_and_agents_are_reserved(self):
+        from cli.compose_gen import assert_mount_allowed
+
+        for path in (
+            "/workspace",
+            "/workspace/target",
+            "/workspace/target/subdir",
+            "/workspace/AGENTS.md",
+            "/workspace/../workspace/target",
+        ):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                assert_mount_allowed(path)
+        assert_mount_allowed("/workspace/notes")
+        assert_mount_allowed("/opt/elsewhere")
+
+    def test_store_parent_and_noncanonical_destinations_are_rejected(self):
+        import tempfile
+        from pathlib import Path
+        from cli.compose_gen import ExtraMount, assert_mount_allowed
+        from cli.home import Home
+        from cli.run_store import RunRef
+        from cli.compose_gen import render_compose
+
+        for path in ("/", "//workspace/target", "//workspace/AGENTS.md"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                assert_mount_allowed(path)
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Home(Path(tmp) / "home")
+            ref = RunRef(
+                target=Path(tmp) / "target",
+                target_id="t",
+                name="t",
+                run_id="r",
+                run_dir=Path(tmp) / "run",
+                engine_dir=Path(tmp) / "engine",
+                project="vh-t-r",
+            )
+            with self.assertRaises(ValueError):
+                render_compose(
+                    home, ref, image="img:1", profile=home.profile_dir("pi"),
+                    mounts=[ExtraMount(home.root, "/opt/host", read_only=False)],
+                    config={"runtime": "runc", "extra_hosts": [], "mounts": []},
+                )

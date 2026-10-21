@@ -70,7 +70,7 @@ class HomeRunsTest(unittest.TestCase):
             skills = Path(tmp) / "skills"
             skills.mkdir()
             ref = resolve_run_ref(home, target=target, run_id="r1", fresh=True)
-            self.assertEqual(ref.project, "vh-plugin-r1")
+            self.assertTrue(ref.project.startswith("vh-plugin-r1-"))
             self.assertEqual(ref.run_dir, home.runs_root / ref.target_id / "r1")
             write_compose(
                 home,
@@ -148,7 +148,9 @@ class HomeRunsTest(unittest.TestCase):
             self.assertTrue((home_root / "engine").is_dir())
             texts = [p.read_text() for p in (home_root / "engine").glob("*/docker-compose.yaml")]
             services = [json.loads(text)['services']['vulnharness'] for text in texts]
-            self.assertTrue(any(service['image']=='custom:1' and any(volume['source']==str(target) for volume in service['volumes']) for service in services))
+            binding = json.loads((home_root / "runs" / "plug-63c9d9f7" / "target.json").read_text()) if (home_root / "runs" / "plug-63c9d9f7" / "target.json").is_file() else None
+            self.assertTrue(any(service['image']=='custom:1' for service in services))
+            self.assertTrue(any(str(volume['source']).startswith(str(home_root / "targets")) for service in services for volume in service['volumes']))
             self.assertNotIn("docker-compose.yaml", list(p.name for p in target.iterdir()))
 
     def test_profile_uses_image_id_not_short_name(self) -> None:
@@ -391,3 +393,13 @@ class HomeRunsTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunIdentityTest(unittest.TestCase):
+    def test_fresh_run_ids_and_projects_are_unique(self):
+        from cli.run_store import new_run_id, project_name
+
+        ids = {new_run_id() for _ in range(50)}
+        self.assertEqual(len(ids), 50)
+        projects = {project_name("same-target", run_id) for run_id in ids}
+        self.assertEqual(len(projects), 50)

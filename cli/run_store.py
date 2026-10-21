@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import secrets
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -53,10 +54,19 @@ def display_name(path: Path, name: str | None = None) -> str:
     return sanitize_docker_token(path.resolve().name, fallback="target", max_len=40)
 
 
-def project_name(dir_name: str, run_id: str) -> str:
+def project_name(
+    dir_name: str,
+    run_id: str,
+    target_id: str | None = None,
+    condition_id: str | None = None,
+) -> str:
     run_id = validate_tag(run_id)
     base = sanitize_docker_token(dir_name, fallback="target", max_len=40)
-    name = f"vh-{base}-{run_id}"
+    suffix = ""
+    if target_id:
+        seed = f"{target_id}:{condition_id or ''}"
+        suffix = "-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:8]
+    name = f"vh-{base}-{run_id}{suffix}"
     return name[:128]
 
 
@@ -88,7 +98,10 @@ def engine_dir_for(home: Home, project: str) -> Path:
 
 
 def new_run_id(tag: str | None = None) -> str:
-    return validate_tag(tag or utc_tag())
+    """A fresh run id is globally unique, not just unique within one condition."""
+    if tag:
+        return validate_tag(tag)
+    return validate_tag(f"{utc_tag()}-{secrets.token_hex(3)}")
 
 
 def now_iso() -> str:
@@ -108,49 +121,54 @@ def record_run(
     condition: str | None = None,
     prompt: str | None = None,
     experiment_input: dict[str, str] | None = None,
+    target_digest: str | None = None,
+    agents_digest: str | None = None,
 ) -> None:
-    index = home.load_index()
-    index["targets"][ref.target_id] = {
-        "path": str(ref.target),
-        "name": ref.name,
-        "last_run_id": ref.run_id,
-        "last_project": ref.project,
-        "last_run_dir": str(ref.run_dir),
-    }
-    rec: dict[str, Any] = {
-        "run_id": ref.run_id,
-        "target_id": ref.target_id,
-        "target": str(ref.target),
-        "name": ref.name,
-        "run_dir": str(ref.run_dir),
-        "engine_dir": str(ref.engine_dir),
-        "project": ref.project,
-        "updated": now_iso(),
-    }
-    if extra_mounts is not None:
-        rec["extra_mounts"] = extra_mounts
-    if model:
-        rec["model"] = model
-    if effort:
-        rec["effort"] = effort
-    if thinking:
-        rec["thinking"] = thinking
-    if harness:
-        rec["harness"] = harness
-    if image:
-        rec["image"] = image
-    if condition:
-        rec["condition"] = condition
-    if prompt:
-        rec["prompt"] = prompt
-    if experiment_input is not None:
-        rec["experiment_input"] = dict(experiment_input)
-    bucket = index["runs"].setdefault(ref.target_id, {})
-    if not isinstance(bucket, dict):
-        bucket = {}
-        index["runs"][ref.target_id] = bucket
-    bucket[ref.run_id] = rec
-    home.save_index(index)
+    with home.index_transaction() as index:
+        index["targets"][ref.target_id] = {
+            "path": str(ref.target),
+            "name": ref.name,
+            "last_run_id": ref.run_id,
+            "last_project": ref.project,
+            "last_run_dir": str(ref.run_dir),
+        }
+        rec: dict[str, Any] = {
+            "run_id": ref.run_id,
+            "target_id": ref.target_id,
+            "target": str(ref.target),
+            "name": ref.name,
+            "run_dir": str(ref.run_dir),
+            "engine_dir": str(ref.engine_dir),
+            "project": ref.project,
+            "updated": now_iso(),
+        }
+        if extra_mounts is not None:
+            rec["extra_mounts"] = extra_mounts
+        if model:
+            rec["model"] = model
+        if effort:
+            rec["effort"] = effort
+        if thinking:
+            rec["thinking"] = thinking
+        if harness:
+            rec["harness"] = harness
+        if image:
+            rec["image"] = image
+        if condition:
+            rec["condition"] = condition
+        if prompt:
+            rec["prompt"] = prompt
+        if experiment_input is not None:
+            rec["experiment_input"] = dict(experiment_input)
+        if target_digest:
+            rec["target_digest"] = target_digest
+        if agents_digest:
+            rec["agents_digest"] = agents_digest
+        bucket = index["runs"].setdefault(ref.target_id, {})
+        if not isinstance(bucket, dict):
+            bucket = {}
+            index["runs"][ref.target_id] = bucket
+        bucket[ref.run_id] = rec
     meta = {
         "target": str(ref.target),
         "target_id": ref.target_id,
@@ -176,6 +194,10 @@ def record_run(
         meta["prompt"] = prompt
     if experiment_input is not None:
         meta["experiment_input"] = dict(experiment_input)
+    if target_digest:
+        meta["target_digest"] = target_digest
+    if agents_digest:
+        meta["agents_digest"] = agents_digest
     ref.engine_dir.mkdir(parents=True, exist_ok=True)
     (ref.engine_dir / "run.json").write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
 
@@ -270,7 +292,7 @@ def resolve_run_ref(
         run_dir.mkdir(parents=True, exist_ok=True)
         rid = run_id or (run_dir.name if TAG_RE.match(run_dir.name) else utc_tag())
         rid = validate_tag(rid)
-        project = project_name(label, rid)
+        project = project_name(label, rid, tid, condition_id)
         return RunRef(
             target=target,
             target_id=tid,
@@ -308,7 +330,7 @@ def resolve_run_ref(
         while True:
             dest = destination(rid)
             if rid in bucket:
-                rid = utc_tag_precise()
+                rid = new_run_id()
                 continue
             try:
                 # Reserve atomically so parallel `up` calls cannot choose the
@@ -316,11 +338,19 @@ def resolve_run_ref(
                 dest.mkdir(parents=True, exist_ok=False)
                 break
             except FileExistsError:
-                rid = utc_tag_precise()
+                rid = new_run_id()
     else:
         dest = destination(rid)
-        dest.mkdir(parents=True, exist_ok=True)
-    project = project_name(label, rid)
+        if fresh:
+            try:
+                dest.mkdir(parents=True, exist_ok=False)
+            except FileExistsError as exc:
+                raise FileExistsError(
+                    f"run id {rid!r} already exists for this target; choose a new id or resume it"
+                ) from exc
+        else:
+            dest.mkdir(parents=True, exist_ok=True)
+    project = project_name(label, rid, tid, condition_id)
     return RunRef(
         target=target,
         target_id=tid,

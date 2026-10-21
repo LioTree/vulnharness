@@ -9,6 +9,9 @@ new window or drop the hashed one. These are data formats, not product
 generations. All use six condition files and the same exact-byte hash algorithm.
 Historical four-file, `/v2`, `/v3`, and `/v4` conditions remain readable and unchanged.
 
+* Task input (separate from the condition): an immutable target tree digest
+  plus the task-owned `AGENTS.md` digest. They are recorded in provenance and
+  never enter the six-file condition hash.
 * Condition: image tag, model routing (including explicit per-model context
   capacity in `/v4` and `/v5`), first prompt, committed Skills, and declared
   MCP source/lock/launch configuration. In `/v5` the hashed provider identity is

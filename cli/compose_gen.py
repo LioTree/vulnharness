@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import posixpath
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -76,7 +77,9 @@ def mounts_from_config(home: Home, config: dict[str, Any] | None = None) -> list
 
 
 RESERVED_EXACT = {
+    "/workspace",
     "/workspace/target",
+    "/workspace/AGENTS.md",
     "/workspace/artifacts",
     "/var/lib/vulnharness/trajectory",
     "/run/vulnharness/secrets",
@@ -86,9 +89,25 @@ RESERVED_EXACT = {
 RESERVED_PREFIXES = ("/run/vulnharness", "/var/lib/vulnharness", "/root/.agents")
 
 
+def _overlaps(left: Path, right: Path) -> bool:
+    return left == right or left in right.parents or right in left.parents
+
+
 def assert_mount_allowed(target: str) -> None:
-    if target in RESERVED_EXACT or target.startswith(RESERVED_PREFIXES):
+    if target.startswith("//"):
+        raise ValueError(f"mount target has a non-canonical double slash: {target}")
+    if not target.startswith("/"):
+        raise ValueError(f"mount target must be absolute: {target}")
+    normalized = posixpath.normpath(target)
+    if normalized == "/":
+        raise ValueError("mount target may not be the filesystem root")
+    if normalized in RESERVED_EXACT or normalized.startswith(RESERVED_PREFIXES):
         raise ValueError(f"mount target is reserved: {target}")
+    # A nested mount would hide part of the target or the task contract
+    # while the recorded tree digest still describes the whole object.
+    for reserved in ("/workspace/target", "/workspace/AGENTS.md"):
+        if normalized.startswith(reserved + "/") or reserved.startswith(normalized + "/"):
+            raise ValueError(f"mount target overlaps reserved path: {target}")
 
 
 def _literal(value: str) -> str:
@@ -129,13 +148,21 @@ def render_compose(
     experiment_file: Path | None = None,
     mcp_dir: Path | None = None,
     credential_dir: Path | None = None,
+    target_mount: Path | None = None,
+    agents_path: Path | None = None,
 ) -> str:
     cfg = config or home.load_config()
     runtime = str(cfg.get("runtime") or "sysbox-runc")
     hosts = [str(h) for h in (cfg.get("extra_hosts") or [])]
     extra = mounts if mounts is not None else mounts_from_config(home, cfg)
+    store_root = (home.root / "targets").resolve()
     for mount in extra:
         assert_mount_allowed(mount.target)
+        source = mount.source.resolve()
+        if _overlaps(source, store_root):
+            raise ValueError(f"extra mount may not expose the target store: {mount.source}")
+        if target_mount is not None and _overlaps(source, target_mount.resolve()):
+            raise ValueError("an extra mount may not alias the target snapshot")
     for item in files:
         assert_mount_allowed(item.path)
 
@@ -203,7 +230,9 @@ def render_compose(
         volumes.append(
             _bind(mount.source, mount.target, read_only=mount.read_only, create_host_path=False)
         )
-    volumes.append(_bind(ref.target, "/workspace/target", read_only=True, create_host_path=False))
+    volumes.append(_bind(target_mount or ref.target, "/workspace/target", read_only=True, create_host_path=False))
+    if agents_path is not None:
+        volumes.append(_bind(agents_path, "/workspace/AGENTS.md", read_only=True, create_host_path=False))
     volumes.append(
         _bind(
             ref.run_dir / "artifacts",
@@ -242,6 +271,8 @@ def write_compose(
     experiment_file: Path | None = None,
     mcp_dir: Path | None = None,
     credential_dir: Path | None = None,
+    target_mount: Path | None = None,
+    agents_path: Path | None = None,
 ) -> Path:
     ref.engine_dir.mkdir(parents=True, exist_ok=True)
     ref.run_dir.mkdir(parents=True, exist_ok=True)
@@ -269,6 +300,8 @@ def write_compose(
         experiment_file=experiment_file,
         mcp_dir=mcp_dir,
         credential_dir=credential_dir,
+        target_mount=target_mount,
+        agents_path=agents_path,
     )
     ref.compose_file.write_text(rendered, encoding="utf-8")
     return ref.compose_file

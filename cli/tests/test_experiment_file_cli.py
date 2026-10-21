@@ -112,6 +112,93 @@ class ExperimentFileCliTest(unittest.TestCase):
                 ]
             )
 
+    def test_target_snapshot_and_task_agents_are_bound(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, target, config, _ = create_fixture(root)
+            (target / "app.py").write_text("print('one')\n")
+            agents = root / "AGENTS.md"
+            agents.write_text("# Task contract\nOnly source under target is data.\n")
+            self.assertEqual(
+                self.run_up(home, target, config, "--run-id", "snap", "--agents", str(agents)),
+                0,
+            )
+            buckets = json.loads((home / "index.json").read_text())["runs"].values()
+            record = next(item for bucket in buckets for item in bucket.values() if item["run_id"] == "snap")
+            run_dir = Path(record["run_dir"])
+            binding = json.loads((run_dir / "target.json").read_text())
+            provenance = json.loads((run_dir / "provenance.json").read_text())
+            self.assertEqual(provenance["target"]["digest"], binding["digest"])
+            self.assertEqual(provenance["agents"]["sha256"], __import__("hashlib").sha256(agents.read_bytes()).hexdigest())
+            compose = json.loads((Path(record["engine_dir"]) / "docker-compose.yaml").read_text())
+            volumes = compose["services"]["vulnharness"]["volumes"]
+            target_mount = next(item for item in volumes if item["target"] == "/workspace/target")
+            agents_mount = next(item for item in volumes if item["target"] == "/workspace/AGENTS.md")
+            self.assertTrue(target_mount["source"].startswith(str(home / "targets")))
+            self.assertTrue(agents_mount["source"].startswith(str(home / "targets" / "agents")))
+            (target / "app.py").write_text("print('two')\n")
+            self.assertEqual((Path(binding["tree"]) / "app.py").read_text(), "print('one')\n")
+            self.assertEqual(
+                self.run_up(
+                    home, target, config, "--new", "--run-id", "reuse",
+                    "--target-object", binding["digest"], "--agents", str(agents),
+                ),
+                0,
+            )
+            buckets = json.loads((home / "index.json").read_text())["runs"].values()
+            reused = next(item for bucket in buckets for item in bucket.values() if item["run_id"] == "reuse")
+            reused_binding = json.loads((Path(reused["run_dir"]) / "target.json").read_text())
+            self.assertEqual(reused_binding["digest"], binding["digest"])
+
+    def test_missing_target_receipt_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, target, config, _ = create_fixture(root)
+            (target / "app.py").write_text("print('one')\n")
+            self.assertEqual(self.run_up(home, target, config, "--run-id", "one"), 0)
+            buckets = json.loads((home / "index.json").read_text())["runs"].values()
+            run_dir = Path(next(item for bucket in buckets for item in bucket.values() if item["run_id"] == "one")["run_dir"])
+            (run_dir / "target.json").unlink()
+            with self.assertRaisesRegex(SystemExit, "target.json is missing"):
+                self.run_up(home, target, config, "--run-id", "one")
+
+    def test_existing_run_cannot_acquire_a_first_agents_contract(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, target, config, _ = create_fixture(root)
+            (target / "app.py").write_text("print('one')\n")
+            self.assertEqual(self.run_up(home, target, config, "--run-id", "one"), 0)
+            agents = root / "AGENTS.md"
+            agents.write_text("# Task contract\n")
+            with self.assertRaisesRegex(SystemExit, "without a task AGENTS.md"):
+                self.run_up(home, target, config, "--run-id", "one", "--agents", str(agents))
+
+    def test_explicit_run_ids_are_distinct_across_conditions(self) -> None:
+        from cli.home import Home
+        from cli.run_store import resolve_run_ref
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "target"
+            target.mkdir()
+            home = Home(root / "home")
+            first = resolve_run_ref(home, target=target, run_id="same", fresh=True, condition_id="a" * 12)
+            second = resolve_run_ref(home, target=target, run_id="same", fresh=True, condition_id="b" * 12)
+            self.assertNotEqual(first.project, second.project)
+            self.assertNotEqual(first.engine_dir, second.engine_dir)
+
+    def test_source_version_comes_from_the_mounted_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, target, config, fetch = create_fixture(root)
+            (target / "package.json").write_text('{"name":"caller","version":"caller-9"}\n')
+            fetch.write_text('#!/bin/sh\nprintf \'{"name":"snapshot","version":"snapshot-1"}\\n\' > package.json\n')
+            self.assertEqual(self.run_up(home, target, config, "--fetch", str(fetch), "--run-id", "meta"), 0)
+            buckets = json.loads((home / "index.json").read_text())["runs"].values()
+            record = next(item for bucket in buckets for item in bucket.values() if item["run_id"] == "meta")
+            provenance = json.loads((Path(record["run_dir"]) / "provenance.json").read_text())
+            self.assertEqual(provenance["source"]["version"], "snapshot-1")
+
     def test_factor_flags_cannot_override_experiment_file(self) -> None:
         for attr, value in (
             ("model", "grok-oauth/grok-4.6"),
@@ -136,7 +223,7 @@ class ExperimentFileCliTest(unittest.TestCase):
                     0,
                 )
                 self.assertEqual(fetch_calls.read_text(encoding="utf-8"), "fetched\n")
-                self.assertEqual((target / "source.txt").read_text(encoding="utf-8"), "from-fetch\n")
+                self.assertFalse((target / "source.txt").exists())
                 self.assertFalse((target / "experiment.json").exists())
 
                 index = json.loads((home / "index.json").read_text(encoding="utf-8"))
@@ -149,6 +236,9 @@ class ExperimentFileCliTest(unittest.TestCase):
                 self.assertFalse((engine_dir / "credential-writeback.json").exists())
                 self.assertEqual(json.loads((engine_dir / "experiment.json").read_text())["prompt"], "Say what you observe.\n")
                 first_provenance = json.loads((run_dir / "provenance.json").read_text())
+                binding = json.loads((run_dir / "target.json").read_text())
+                self.assertTrue((Path(binding["tree"]) / "source.txt").is_file())
+                self.assertEqual(first_provenance["target"]["digest"], binding["digest"])
                 original_provenance_bytes = (run_dir / "provenance.json").read_bytes()
                 self.assertTrue(first_provenance["fetch_used"])
                 self.assertEqual(first_provenance["provider_transport"]["grok-oauth"]["base_url"], "http://grok-oauth:8317/v1")
@@ -183,6 +273,7 @@ class ExperimentFileCliTest(unittest.TestCase):
                     0,
                 )
                 saved_run = catalog / "tasks" / first["condition"] / "runs" / "first"
+                self.assertTrue((saved_run / "target.json").is_file())
                 saved_provenance = json.loads((saved_run / "provenance.json").read_text())
                 self.assertTrue(saved_provenance["fetch_used"])
                 self.assertEqual(saved_provenance["experiment_input"], first_provenance["experiment_input"])

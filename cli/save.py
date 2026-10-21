@@ -174,10 +174,16 @@ def save_catalog(
                             docker('cp', f'{container}:{fixed}/.', str(dest))
                         else:
                             shutil.copytree(source, dest, symlinks=True)
-                for name in ('image.digest', 'skills.digest', 'provenance.json', 'experiment-public.json', 'execution-source.json', 'equivalence-receipt.json', 'acp-status.json', 'acp-session.json', 'acp.jsonl', 'human-followups.jsonl'):
+                for name in ('image.digest', 'skills.digest', 'provenance.json', 'experiment-public.json', 'execution-source.json', 'equivalence-receipt.json', 'target.json', 'agents.json', 'agents.md', 'acp-status.json', 'acp-session.json', 'acp.jsonl', 'human-followups.jsonl'):
                     source = ref.run_dir / name
                     if source.is_file():
-                        shutil.copyfile(source, snapshot / name)
+                        if name == "target.json":
+                            # The local content-store path is machine-local; publish identity only.
+                            data = json.loads(source.read_text(encoding="utf-8"))
+                            data.pop("tree", None)
+                            (snapshot / name).write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+                        else:
+                            shutil.copyfile(source, snapshot / name)
             # No compression or Git work while the original TUI is paused.
             for source in snapshot.iterdir():
                 if source.is_file() and (source.name != 'skills.digest' or source.stat().st_size):

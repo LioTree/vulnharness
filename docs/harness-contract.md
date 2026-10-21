@@ -68,7 +68,13 @@ An external gateway owns OAuth refresh. `auth-migrate` preserves original profil
 
 MCP is a separate condition factor. The relay must observe real `initialize` and
 `tools/list` responses from this session; a leftover log or synthetic list is not
-verification. Unsupported model routes, transports, or v4/v5 capacity fields fail before the
+verification. Each run mounts an immutable content-addressed target. The task-owned
+`AGENTS.md` is mounted at `/workspace/AGENTS.md`; a target's own root
+`AGENTS.md` remains source data and is never promoted. Target and AGENTS
+digests live in provenance, not in the six-file condition hash. See
+[target-snapshot.md](target-snapshot.md).
+
+Unsupported model routes, transports, or v4/v5 capacity fields fail before the
 first prompt. A v4/v5 adapter must apply the declared context window for every
 model or refuse the run; it may not substitute catalog windows. For v5, all
 three adapters emit the fixed native provider key `vulnharness`; the route alias

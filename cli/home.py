@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 DEFAULT_RUNTIME = "sysbox-runc"
 DEFAULT_EXTRA_HOSTS = ()
@@ -182,7 +184,23 @@ class Home:
 
     def save_index(self, index: dict[str, Any]) -> None:
         self.root.mkdir(parents=True, exist_ok=True)
-        self.index_path.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+        tmp = self.index_path.with_name(self.index_path.name + f".tmp.{os.getpid()}")
+        tmp.write_text(json.dumps(index, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, self.index_path)
+
+    @contextmanager
+    def index_transaction(self) -> Iterator[dict[str, Any]]:
+        """Serialize a full read-modify-write of index.json across processes."""
+        self.root.mkdir(parents=True, exist_ok=True)
+        lock = self.root / "index.lock"
+        with lock.open("a+") as handle:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            try:
+                index = self.load_index()
+                yield index
+                self.save_index(index)
+            finally:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
     def harnesses(self, config: dict[str, Any] | None = None) -> dict[str, str]:
         cfg = config or self.load_config()

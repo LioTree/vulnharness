@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-import subprocess
 import tomllib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,25 +20,14 @@ SAFE_TOML_KEYS = (
 )
 
 
-def _git(target: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(target), *args], capture_output=True, text=True
-    )
-    return proc.stdout.strip() if proc.returncode == 0 else ""
-
-
 def source_provenance(target: Path) -> dict[str, Any]:
-    """Record a source commit/version when available, never a source digest."""
-    commit = _git(target, "rev-parse", "HEAD")
-    source: dict[str, Any] = {
-        "kind": "git" if commit else "directory",
-        "version": package_version(target),
-    }
-    if commit:
-        source["commit"] = commit
-        source["branch"] = _git(target, "branch", "--show-current") or None
-        source["dirty"] = bool(_git(target, "status", "--porcelain"))
-    return source
+    """Record only data that can be read without executing target content.
+
+    Do not run Git (or any other external command) against a producer-controlled
+    directory here. A malicious .git configuration can select helpers. The
+    target tree digest is the authoritative identity; this is descriptive.
+    """
+    return {"kind": "directory", "version": package_version(target)}
 
 
 def package_version(target: Path) -> str | None:
@@ -171,6 +159,8 @@ def run_provenance(
     fetch_used: bool,
     provider_transport: dict[str, Any] | None = None,
     experiment_input: dict[str, Any] | None = None,
+    target_binding: dict[str, Any] | None = None,
+    agents: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     result = {
         "schema_version": 1,
@@ -184,6 +174,10 @@ def run_provenance(
         "fetch_used": fetch_used,
         "profile": profile_summary(profile, files),
     }
+    if target_binding is not None:
+        result["target"] = target_binding
+    if agents is not None:
+        result["agents"] = agents
     if provider_transport is not None:
         result["provider_transport"] = provider_transport
     if experiment_input is not None:

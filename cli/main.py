@@ -7,12 +7,14 @@ Never down grok-oauth unless --include-grok-oauth.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import time
 import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 from cli.credentials import stage_run_credentials, sync_staged_writeback, stage_auth
 from cli.condition import skill_records
@@ -34,6 +36,7 @@ from cli.experiment import (
     write_condition_v2,
 )
 from cli.experiment_file import ExperimentFile, load_experiment_file
+from cli.target_store import TargetObject, TargetStore, TargetStoreError
 from cli.launch import (
     assemble_experiment,
     dump_experiment,
@@ -272,20 +275,6 @@ def prompt_from_args(args: argparse.Namespace, prev: dict) -> str:
     if args.task:
         return args.task
     return str(prev.get("prompt") or "")
-
-
-def run_fetch(script: Path, target: Path) -> None:
-    script = script.expanduser().resolve()
-    if not script.is_file():
-        raise SystemExit(f"error: --fetch script not found: {script}")
-    try:
-        script.relative_to(target.resolve())
-    except ValueError:
-        pass
-    else:
-        raise SystemExit("error: --fetch script must live outside the source directory")
-    proc = subprocess.run(["sh", str(script)], cwd=target)
-    return proc.returncode
 
 
 def refuse_fetch_with_live_run(home: Home, tid: str) -> None:
@@ -661,11 +650,133 @@ def launch_experiment(
             _require_condition_identity(task_dir, ref.run_dir, saved)
         if read_condition_v2(task_dir) != files:
             raise SystemExit(f"error: {task_dir} condition files do not match this run")
-    if fetch:
-        refuse_fetch_with_live_run(home, tid)
-        code = run_fetch(Path(fetch), target)
-        if code:
-            return code
+    target_store = TargetStore(home.root / "targets")
+    mount_target: Path | None = None
+    target_binding: dict[str, Any] | None = None
+    agents_binding: dict[str, Any] | None = None
+    agents_path: Path | None = None
+    binding_path = ref.run_dir / "target.json"
+    recorded_provenance: dict[str, Any] = {}
+    if has_file_snapshot:
+        provenance_path = ref.run_dir / "provenance.json"
+        if provenance_path.is_file():
+            recorded_provenance = _load_saved_json(provenance_path)
+        if binding_path.is_file():
+            target_binding = _load_saved_json(binding_path)
+            if not isinstance(recorded_provenance.get("target"), dict):
+                raise SystemExit("error: target.json exists without target provenance")
+            bound = str(target_binding.get("digest") or "")
+            if not bound:
+                raise SystemExit(f"error: target binding has no digest: {binding_path}")
+            requested_object = getattr(args, "target_object", None)
+            if requested_object and str(requested_object) != bound:
+                raise SystemExit(
+                    "error: this run is bound to a different target; use --new "
+                    "to start a separate run"
+                )
+            recorded_target = recorded_provenance.get("target")
+            if isinstance(recorded_target, dict) and recorded_target.get("digest") not in (None, bound):
+                raise SystemExit(
+                    "error: target.json and provenance disagree on the target digest"
+                )
+            try:
+                mount_target = target_store.load(bound).tree
+            except TargetStoreError as exc:
+                raise SystemExit(f"error: recorded target is unavailable: {exc}") from exc
+        elif isinstance(recorded_provenance.get("target"), dict):
+            raise SystemExit(
+                "error: this run recorded a target digest but target.json is missing; "
+                "restore the binding or use --new"
+            )
+        else:
+            # Historical run: no target object was ever recorded. Keep its
+            # original bind, but do not pretend it is reproducible.
+            mount_target = target
+    else:
+        if fetch and getattr(args, "target_object", None):
+            raise SystemExit("error: pass --fetch or --target-object, not both")
+        try:
+            if getattr(args, "target_object", None):
+                prepared = target_store.load(str(args.target_object))
+            elif fetch:
+                refuse_fetch_with_live_run(home, tid)
+                prepared = target_store.prepare_fetch(Path(fetch), source=str(target))
+            else:
+                prepared = target_store.import_dir(target)
+        except TargetStoreError as exc:
+            if exc.exit_code:
+                return exc.exit_code
+            raise SystemExit(f"error: cannot prepare target snapshot: {exc}") from exc
+        except OSError as exc:
+            raise SystemExit(f"error: cannot prepare target snapshot: {exc}") from exc
+        mount_target = prepared.tree
+        target_binding = {
+            "schema": "vulnharness.target-binding/v1",
+            "digest": prepared.digest,
+            "algorithm": "vulnharness.target-tree/v1",
+            "files": prepared.files,
+            "bytes": prepared.bytes,
+            "source": str(target),
+        }
+        binding_path.write_text(
+            json.dumps({**target_binding, "tree": str(prepared.tree)}, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        target_store.acquire_lease(prepared.digest, ref.project)
+    requested_agents = getattr(args, "agents", None)
+    agents_record = ref.run_dir / "agents.json"
+    recorded_agents = _load_saved_json(agents_record) if agents_record.is_file() else None
+    provenance_agents = recorded_provenance.get("agents")
+    if has_file_snapshot and isinstance(provenance_agents, dict) and recorded_agents is None:
+        raise SystemExit("error: recorded task AGENTS.md receipt is missing; use --new")
+    if has_file_snapshot and recorded_agents is not None and not isinstance(provenance_agents, dict):
+        raise SystemExit("error: agents.json exists without AGENTS provenance; use --new")
+    if requested_agents:
+        if has_file_snapshot and recorded_agents is None:
+            raise SystemExit(
+                "error: this run was created without a task AGENTS.md; use --new "
+                "to change the contract"
+            )
+        try:
+            agent_digest, agent_blob = target_store.agents_blob(Path(requested_agents))
+        except (TargetStoreError, OSError) as exc:
+            raise SystemExit(f"error: cannot prepare task AGENTS.md: {exc}") from exc
+        agents_binding = {
+            "schema": "vulnharness.agents-binding/v1",
+            "sha256": agent_digest,
+            "source": str(Path(requested_agents).expanduser().resolve()),
+        }
+        agents_path = agent_blob
+        if recorded_agents is not None:
+            if recorded_agents.get("sha256") != agent_digest:
+                raise SystemExit(
+                    "error: task AGENTS.md changed for this run; use --new "
+                    "to keep the old contract"
+                )
+            agents_binding = recorded_agents
+        else:
+            agents_record.write_text(json.dumps(agents_binding, indent=2) + "\n", encoding="utf-8")
+    elif recorded_agents is not None:
+        agent_digest = str(recorded_agents.get("sha256") or "")
+        if len(agent_digest) != 64 or any(char not in "0123456789abcdef" for char in agent_digest):
+            raise SystemExit("error: recorded task AGENTS.md digest is invalid")
+        candidate = target_store.agents_root / agent_digest
+        if candidate.is_symlink() or not candidate.is_file():
+            raise SystemExit(f"error: recorded task AGENTS.md is unavailable: {agent_digest}")
+        if hashlib.sha256(candidate.read_bytes()).hexdigest() != agent_digest:
+            raise SystemExit("error: recorded task AGENTS.md is corrupt")
+        agents_binding = recorded_agents
+        agents_path = candidate
+    if isinstance(provenance_agents, dict) and agents_binding is not None:
+        if provenance_agents.get("sha256") != agents_binding.get("sha256"):
+            raise SystemExit("error: provenance and agents.json disagree on the task contract")
+    if agents_path is not None:
+        frozen_agents = ref.run_dir / "agents.md"
+        data = agents_path.read_bytes()
+        if frozen_agents.is_file() and frozen_agents.read_bytes() != data:
+            raise SystemExit("error: saved task AGENTS.md differs from the recorded contract")
+        if not frozen_agents.is_file():
+            frozen_agents.write_bytes(data)
     if not (task_dir / "schema").is_file():
         write_condition_v2(task_dir, files)
     if fetch:
@@ -699,7 +810,7 @@ def launch_experiment(
     if not public_path.exists():
         public_path.write_text(json.dumps(public_experiment(effective), indent=2) + "\n", encoding="utf-8")
     provenance = run_provenance(
-        target=target,
+        target=mount_target or target,
         image=image,
         image_id=digest,
         harness_id=manifest.id,
@@ -711,6 +822,8 @@ def launch_experiment(
         runtime=str(cfg.get("runtime") or ""),
         extra_hosts=[str(item) for item in (cfg.get("extra_hosts") or [])],
         fetch_used=bool(fetch),
+        target_binding=target_binding,
+        agents=agents_binding,
         provider_transport=experiment.get("providers"),
         experiment_input=(
             {"schema": experiment_file.schema, "path": str(experiment_file.path)}
@@ -758,6 +871,8 @@ def launch_experiment(
         experiment_file=ref.engine_dir / "experiment.json",
         mcp_dir=mcp_dir,
         credential_dir=credential_dir,
+        target_mount=mount_target,
+        agents_path=agents_path,
     )
     record_run(
         home,
@@ -774,6 +889,8 @@ def launch_experiment(
             if experiment_file is not None
             else None
         ),
+        target_digest=(target_binding or {}).get("digest"),
+        agents_digest=(agents_binding or {}).get("sha256"),
     )
     skill_metadata = [item for checkout in checkouts for item in discover_skills(checkout, kind="runtime", include_digest=schema not in CURRENT_SCHEMAS)]
     if schema in CURRENT_SCHEMAS:
@@ -1074,7 +1191,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="harness name from config.json harnesses (default: the only one, or default_harness)",
     )
     up.add_argument("--fresh", "--new", action="store_true", help="start another session of this condition")
-    up.add_argument("--fetch", default=None, help="host script that fills the source directory before start")
+    up.add_argument("--fetch", default=None, help="script that prepares a fresh target snapshot before start")
+    up.add_argument("--agents", default=None, help="task-owned AGENTS.md mounted read-only at /workspace/AGENTS.md")
+    up.add_argument("--target-object", default=None, help="reuse a prepared target by its sha256 digest")
     up.add_argument(
         "--experiment-file",
         default=None,
