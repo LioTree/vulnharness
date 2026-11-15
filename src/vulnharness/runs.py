@@ -56,8 +56,10 @@ class Runs:
         condition, prompt_content, agents_content = config.load(experiment, prompt=prompt, agents=agents)
         credentials = config.auth(auth or self.root / "auth.json", condition)
         environment = copy.deepcopy(condition.get("environment", {}))
+        experiment_directory = Path(experiment).expanduser().resolve().parent
         for mount in environment.get("mounts", []):
-            mount["source"] = str(Path(mount["source"]).expanduser().resolve())
+            source = Path(mount["source"]).expanduser()
+            mount["source"] = str((source if source.is_absolute() else experiment_directory / source).resolve())
             if not Path(mount["source"]).exists():
                 raise Error(f"Extra mount source does not exist: {mount['source']}")
         if target:
