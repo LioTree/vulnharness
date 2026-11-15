@@ -67,6 +67,7 @@ pip install -e .
     }
   },
   "prompt_file": "./prompt.md",
+  "agents_file": "./AGENTS.md",
   "skills": [
     {
       "source": {
@@ -123,6 +124,8 @@ pip install -e .
 将分析记录、复现脚本、环境构建文件与结果保存到 /workspace/artifacts。
 ```
 
+`agents_file` 可选，用于加载 AGENTS.md。配置中的文件路径相对于 `experiment.json` 所在目录。
+
 ### 启动运行
 
 用 `--target` 挂载任务需要的文件目录，例如代码审计的目标源码。Core 将该宿主目录直接只读挂载到容器的 `/workspace/target`。多场实验可以共享同一目录，各自保存会话和产物。
@@ -134,6 +137,10 @@ pip install -e .
 ```sh
 # 使用已有任务材料目录
 vulnharness new --experiment ./experiment.json --target ./target
+
+# 临时覆盖配置中的提示词和 AGENTS.md
+vulnharness new --experiment ./experiment.json --target ./target \
+  --prompt ./another-prompt.md --agents ./another-AGENTS.md
 
 # 通过脚本准备任务材料
 vulnharness new --experiment ./experiment.json --fetch ./fetch.sh

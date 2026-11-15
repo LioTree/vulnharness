@@ -60,6 +60,71 @@ class Behavior(unittest.TestCase):
     def new(self, **kwargs):
         return self.runs.new(self.experiment, **({"target": self.target} if not kwargs else kwargs))
 
+    def test_cli_instruction_files_config_overrides_resume_and_export(self):
+        import io
+        import json
+        from contextlib import chdir, redirect_stdout
+        from unittest.mock import patch
+        from vulnharness.cli import main
+
+        caller = self.directory / "caller"
+        caller.mkdir()
+        for mode in ("config", "override", "cli-only", "no-agents"):
+            with self.subTest(mode=mode):
+                condition = dict(self.condition)
+                prompt = b"Configured prompt\r\n"
+                agents = b"Configured instructions\r\n"
+                (self.task / "prompt.md").write_bytes(prompt)
+                (self.task / "AGENTS.md").write_bytes(agents)
+                condition["agents_file"] = "AGENTS.md"
+                extra = []
+                if mode in ("override", "cli-only"):
+                    if mode == "override":
+                        condition.update(prompt_file="missing-prompt.md", agents_file="missing-agents.md")
+                    else:
+                        condition.pop("prompt_file")
+                        condition.pop("agents_file")
+                    prompt, agents = b"CLI prompt\r\n", b"CLI instructions\r\n"
+                    (caller / "prompt.md").write_bytes(prompt)
+                    (caller / "AGENTS.md").write_bytes(agents)
+                    extra = ["--prompt", "prompt.md", "--agents", "AGENTS.md"]
+                elif mode == "no-agents":
+                    condition.pop("agents_file")
+                    agents = None
+                write(self.experiment, condition)
+                output = io.StringIO()
+                with chdir(caller), patch("vulnharness.runs.Docker", return_value=self.docker), redirect_stdout(output):
+                    self.assertEqual(main(["--home", str(self.root), "new", "--experiment", str(self.experiment),
+                                           "--target", str(self.target), *extra]), 0)
+                result = json.loads(output.getvalue())
+                run = Path(result["run_dir"])
+                self.assertEqual((run / "input/prompt.md").read_bytes(), prompt)
+                self.assertEqual((run / "input/AGENTS.md").exists(), agents is not None)
+                if agents is not None:
+                    self.assertEqual((run / "input/AGENTS.md").read_bytes(), agents)
+                self.experiment.unlink()
+                (self.task / "prompt.md").unlink()
+                (self.task / "AGENTS.md").unlink()
+                identity = read(run / "output/session.json")
+                self.runs.stop(result["run_id"], remove=True)
+                self.runs.resume(result["run_id"])
+                self.assertEqual(read(run / "output/session.json"), identity)
+                destination = self.directory / ("export-" + mode)
+                self.runs.export(result["run_id"], destination)
+                exported = read(destination / "condition.json")
+                self.assertEqual((destination / exported["prompt_file"]).read_bytes(), prompt)
+                if agents is not None:
+                    self.assertEqual((destination / exported["agents_file"]).read_bytes(), agents)
+                else:
+                    self.assertNotIn("agents_file", exported)
+
+    def test_prompt_required_without_config_or_cli_file(self):
+        self.condition.pop("prompt_file")
+        write(self.experiment, self.condition)
+        with self.assertRaisesRegex(Error, "prompt_file"):
+            self.new()
+        self.assertEqual(self.runs.records(), [])
+
     def test_resume_rejects_running_container_with_harness_error(self):
         import io
         from contextlib import redirect_stderr, redirect_stdout

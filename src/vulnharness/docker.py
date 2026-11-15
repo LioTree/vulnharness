@@ -45,6 +45,8 @@ class Docker:
             args += ["--mount", f"type=bind,src={src},dst={dest}" + (",readonly" if readonly else "")]
         for mount in environment.get("mounts", []):
             args += ["--mount", f"type=bind,src={mount['source']},dst={mount['target']}" + (",readonly" if mount.get("read_only", True) else "")]
+        if record.get("agents"):
+            args += ["--mount", f"type=bind,src={run_dir / 'input/AGENTS.md'},dst=/workspace/AGENTS.md,readonly"]
         args += [record["image_id"], "serve"]
         self.call(*args)
 

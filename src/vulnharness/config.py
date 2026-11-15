@@ -29,7 +29,7 @@ def inside_path(value, label):
             f"{label} must be a relative path inside the source")
 
 
-def load(path):
+def load(path, *, prompt=None, agents=None):
     path = Path(path).expanduser().resolve()
     config = read(path)
     require(config.get("schema") == "vulnharness.experiment-file/v1", "Expected schema vulnharness.experiment-file/v1")
@@ -50,10 +50,17 @@ def load(path):
         capacity = model.get("capacity", {})
         if "context_tokens" in capacity:
             require(type(capacity["context_tokens"]) is int and capacity["context_tokens"] > 0, f"Invalid context_tokens for {role}")
-    prompt = config.get("prompt_file")
-    require(isinstance(prompt, str) and bool(prompt), "prompt_file is required")
-    prompt_path = (path.parent / Path(prompt).expanduser()).resolve()
-    require(prompt_path.is_file(), f"Prompt file not found: {prompt_path}")
+    inputs = {}
+    for field, override in (("prompt_file", prompt), ("agents_file", agents)):
+        value = override if override is not None else config.get(field)
+        if field == "agents_file" and value is None:
+            continue
+        require(isinstance(value, (str, Path)) and bool(str(value)), f"{field} is required")
+        selected = Path(value).expanduser()
+        selected = (selected if override is not None else path.parent / selected).resolve()
+        require(selected.is_file(), f"{field} not found: {selected}")
+        config[field] = str(selected)
+        inputs[field] = selected.read_bytes()
     for index, skill in enumerate(config.get("skills", [])):
         source(skill.get("source"), f"skills[{index}]")
         inside_path(skill.get("path", "."), f"skills[{index}].path")
@@ -76,10 +83,10 @@ def load(path):
         require(isinstance(mount, dict) and bool(mount.get("source")) and bool(mount.get("target")), "environment.mounts requires source and target")
         target = Path(mount["target"])
         require(target.is_absolute(), "Extra mount target must be absolute")
-        reserved = [Path("/workspace/target"), Path("/workspace/artifacts"), Path("/vh")]
+        reserved = [Path("/workspace/target"), Path("/workspace/artifacts"), Path("/workspace/AGENTS.md"), Path("/vh")]
         require(all(target != x and target not in x.parents and x not in target.parents for x in reserved),
                 f"Extra mount overlaps a managed path: {target}")
-    return copy.deepcopy(config), prompt_path.read_bytes()
+    return copy.deepcopy(config), inputs["prompt_file"], inputs.get("agents_file")
 
 
 def auth(path, config):

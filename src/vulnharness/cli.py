@@ -19,6 +19,8 @@ def main(argv=None):
     material = new.add_mutually_exclusive_group(required=True)
     material.add_argument("--target")
     material.add_argument("--fetch")
+    new.add_argument("--prompt", help="Initial prompt file (overrides prompt_file)")
+    new.add_argument("--agents", help="AGENTS.md file (overrides agents_file)")
     new.add_argument("--refetch", action="store_true")
     new.add_argument("--auth", help="Explicit auth/v1 file (default HOME/auth.json)")
     new.add_argument("--timeout", type=float, default=600, help="Startup wait in seconds; a timeout retains the container")
@@ -35,7 +37,7 @@ def main(argv=None):
     runs = Runs(Path(args.home))
     try:
         if args.action == "new":
-            result = runs.new(args.experiment, args.target, args.fetch, args.refetch, args.auth, args.timeout)
+            result = runs.new(args.experiment, args.target, args.fetch, args.refetch, args.auth, args.timeout, prompt=args.prompt, agents=args.agents)
             print(json.dumps({key: result[key] for key in ("run_id", "run_dir", "status")}, indent=2))
         elif args.action == "ls":
             records = [runs.inspect(record["run_id"]) for record in runs.records()]

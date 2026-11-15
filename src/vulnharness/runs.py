@@ -1,4 +1,5 @@
 import copy
+import hashlib
 import os
 import shutil
 import sqlite3
@@ -47,12 +48,12 @@ class Runs:
             record["events"].append({"event": event, "at": now()})
         write(directory / "run.json", record)
 
-    def new(self, experiment, target=None, fetch=None, refetch=False, auth=None, timeout=600):
+    def new(self, experiment, target=None, fetch=None, refetch=False, auth=None, timeout=600, *, prompt=None, agents=None):
         if bool(target) == bool(fetch):
             raise Error("new requires exactly one of --target or --fetch")
         if refetch and not fetch:
             raise Error("--refetch is only valid with new --fetch")
-        condition, prompt = config.load(experiment)
+        condition, prompt_content, agents_content = config.load(experiment, prompt=prompt, agents=agents)
         credentials = config.auth(auth or self.root / "auth.json", condition)
         environment = copy.deepcopy(condition.get("environment", {}))
         for mount in environment.get("mounts", []):
@@ -72,10 +73,13 @@ class Runs:
         write(directory / "private/auth.json", credentials)
         os.chmod(directory / "private/auth.json", 0o600)
         write(directory / "input/experiment.json", condition)
-        (directory / "input/prompt.md").write_bytes(prompt)
+        (directory / "input/prompt.md").write_bytes(prompt_content)
         record = {"schema": "vulnharness.run/v1", "core_version": __version__, "run_id": ident,
                   "created_at": now(), "container": f"vulnharness-{ident}", "image": condition["image"],
                   "environment": environment, "state": "preparing", "events": []}
+        if agents_content is not None:
+            (directory / "input/AGENTS.md").write_bytes(agents_content)
+            record["agents"] = {"source": condition["agents_file"], "sha256": hashlib.sha256(agents_content).hexdigest()}
         self.save(directory, record, "new")
         try:
             # The target lock covers registering/starting the consumer as well as preparation.
@@ -198,8 +202,12 @@ class Runs:
         destination.mkdir(parents=True, exist_ok=True)
         condition = read(directory / "input/experiment.json")
         condition["prompt_file"] = "./prompt.md"
+        if record.get("agents"):
+            condition["agents_file"] = "./AGENTS.md"
         write(destination / "condition.json", condition)
         shutil.copyfile(directory / "input/prompt.md", destination / "prompt.md")
+        if record.get("agents"):
+            shutil.copyfile(directory / "input/AGENTS.md", destination / "AGENTS.md")
         if (directory / "input/fetch.sh").exists():
             shutil.copyfile(directory / "input/fetch.sh", destination / "fetch.sh")
         record["exported_at"] = now()
