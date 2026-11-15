@@ -26,7 +26,7 @@ source .venv/bin/activate
 pip install -e .
 ```
 
-按 [Images 仓库说明](https://github.com/LioTree/vulnharness-images) 准备一个 Harness 镜像。下例使用 Pi Teams，以及支持嵌套 Docker 的 `sysbox-runc` 运行时；使用前需在 Docker 中配置该运行时。
+按 [Images 仓库说明](https://github.com/LioTree/vulnharness-images) 准备一个 Harness 镜像。
 
 ## 运行一个实验
 
@@ -51,7 +51,7 @@ pip install -e .
 ```json
 {
   "schema": "vulnharness.experiment-file/v1",
-  "image": "vulnharness-pi-teams:YOUR_TAG",
+  "image": "YOUR_IMAGE:YOUR_TAG",
   "models": {
     "main": {
       "model": "YOUR_MODEL",
@@ -113,7 +113,7 @@ pip install -e .
       }
     ]
   },
-  "environment": { "runtime": "sysbox-runc" }
+  "environment": { "runtime": "runc" }
 }
 ```
 
