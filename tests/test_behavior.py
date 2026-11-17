@@ -35,6 +35,20 @@ class FakeDocker:
             write(directory / "output/session.json", {"id": "original-session"})
             (directory / "output/trajectory/native.jsonl").write_text("original trajectory\n")
 
+    def snapshot_sqlite(self, container, output, source, destination):
+        # Execute the container-side Python locally, translating only mount paths.
+        from unittest.mock import patch
+        from vulnharness.docker import Docker
+        from vulnharness.util import execute
+
+        def local_exec(*arguments):
+            paths = [str(output / Path(path).relative_to("/vh/output")) for path in arguments[5:]]
+            return execute([*arguments[2:5], *paths])
+
+        docker = Docker()
+        with patch.object(docker, "call", side_effect=local_exec):
+            docker.snapshot_sqlite(container, output, source, destination)
+
 
 class Behavior(unittest.TestCase):
     def setUp(self):
@@ -189,6 +203,61 @@ class Behavior(unittest.TestCase):
             with sqlite3.connect(exported) as restored:
                 self.assertEqual(restored.execute("SELECT * FROM messages").fetchall(), [("saved in WAL",)])
                 self.assertEqual(restored.execute("SELECT * FROM credentials").fetchall(), [])
+
+    @unittest.skipIf(os.geteuid() == 0, "Filesystem permission checks require an unprivileged user")
+    def test_running_export_closed_wal_uses_container_access(self):
+        import sqlite3
+        from contextlib import closing
+        from unittest.mock import patch
+
+        first = self.new()
+        output = Path(first["run_dir"]) / "output"
+        directory = output / "artifacts/sqlite proof"
+        directory.mkdir()
+        database = directory / "closed #1.db"
+        with closing(sqlite3.connect(database)) as connection:
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("CREATE TABLE messages (content TEXT)")
+            connection.execute("INSERT INTO messages VALUES ('committed before export')")
+            connection.commit()
+        self.assertFalse(Path(str(database) + "-wal").exists())
+        self.assertFalse(Path(str(database) + "-shm").exists())
+        before = database.read_bytes()
+        directory.chmod(0o555)
+        snapshot = self.docker.snapshot_sqlite
+
+        def container_access(*arguments):
+            # Model the container's write access only at the Docker boundary;
+            # Core still sees a directory it cannot write outside this call.
+            directory.chmod(0o755)
+            try:
+                snapshot(*arguments)
+            finally:
+                directory.chmod(0o555)
+
+        try:
+            self.assertFalse(os.access(directory, os.W_OK))
+            with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
+                with self.assertRaisesRegex(sqlite3.OperationalError, "readonly"):
+                    connection.execute("SELECT * FROM messages").fetchall()
+            destination = self.directory / "live-export"
+            with patch.object(self.docker, "snapshot_sqlite", side_effect=container_access):
+                self.runs.export(first["run_id"], destination)
+            with tarfile.open(destination / "artifacts.tar.gz") as archive:
+                member = "sqlite proof/closed #1.db"
+                self.assertNotIn(member + "-wal", archive.getnames())
+                self.assertNotIn(member + "-shm", archive.getnames())
+                restored = self.directory / "restored.db"
+                restored.write_bytes(archive.extractfile(member).read())
+            with closing(sqlite3.connect(restored)) as connection:
+                self.assertEqual(connection.execute("PRAGMA integrity_check").fetchall(), [("ok",)])
+                self.assertEqual(connection.execute("SELECT * FROM messages").fetchall(), [("committed before export",)])
+            self.assertEqual(database.read_bytes(), before)
+            self.assertFalse(os.access(directory, os.W_OK))
+            self.assertEqual(self.runs.inspect(first["run_id"])["status"], "running")
+            self.assertFalse(list(output.glob("tmp*")), "Snapshot directory was not cleaned up")
+        finally:
+            directory.chmod(0o755)
 
     @unittest.skipIf(os.geteuid() == 0, "Filesystem permission checks require an unprivileged user")
     def test_stopped_and_removed_sqlite_export_from_readonly_directory_with_or_without_wal(self):

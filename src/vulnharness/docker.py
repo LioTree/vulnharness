@@ -1,6 +1,7 @@
 import json
 import subprocess
 import time
+from pathlib import Path
 
 from .util import Error, execute, read
 
@@ -25,6 +26,23 @@ class Docker:
                 return None
             raise Error(result.stderr.strip())
         return json.loads(result.stdout)[0]
+
+    def snapshot_sqlite(self, container, output, source, destination):
+        # Keep the snapshot owned by the host user while SQLite reads the live
+        # database with the container's access to its WAL and SHM files.
+        destination.touch()
+        paths = [str(Path("/vh/output") / path.relative_to(output)) for path in (source, destination)]
+        self.call("exec", container, "python3", "-c", """
+import sqlite3, sys
+from contextlib import closing
+from pathlib import Path
+try:
+    with (closing(sqlite3.connect(Path(sys.argv[1]).as_uri() + '?mode=ro', uri=True)) as source,
+          closing(sqlite3.connect(sys.argv[2])) as destination):
+        source.backup(destination)
+except sqlite3.Error as exc:
+    raise SystemExit(str(exc))
+""", *paths)
 
     def create(self, record, run_dir):
         environment = record["environment"]

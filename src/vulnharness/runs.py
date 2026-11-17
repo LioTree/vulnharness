@@ -221,14 +221,19 @@ class Runs:
         policy_path = directory / "output/export-policy.json"
         policy = read(policy_path) if policy_path.exists() else {}
         stopped = record["status"] != "running"
-        self.archive(directory / "output/trajectory", destination / "trajectory.tar.gz", policy, stopped=stopped)
+        snapshot_sqlite = None
+        if not stopped:
+            def snapshot_sqlite(source, snapshot):
+                self.docker.snapshot_sqlite(record["container"], directory / "output", source, snapshot)
+        self.archive(directory / "output/trajectory", destination / "trajectory.tar.gz", policy,
+                     stopped=stopped, snapshot_sqlite=snapshot_sqlite)
         artifacts = directory / "output/artifacts"
         if any(artifacts.iterdir()):
-            self.archive(artifacts, destination / "artifacts.tar.gz", stopped=stopped)
+            self.archive(artifacts, destination / "artifacts.tar.gz", stopped=stopped, snapshot_sqlite=snapshot_sqlite)
         return str(destination)
 
     @staticmethod
-    def archive(source, destination, policy=None, *, stopped=False):
+    def archive(source, destination, policy=None, *, stopped=False, snapshot_sqlite=None):
         sqlite_policy = (policy or {}).get("sqlite_omit_tables", {})
         # Native SQLite trajectories commonly use WAL while the TUI is open.
         # The backup API captures committed messages in one consistent database.
@@ -244,7 +249,10 @@ class Runs:
             if info.name in databases or any(info.name == name + suffix for name in databases for suffix in ("-wal", "-shm", "-journal")):
                 return None
             return info
-        with tarfile.open(destination, "w:gz", dereference=False) as archive, tempfile.TemporaryDirectory() as temporary:
+        # Live snapshots must be inside the output mount so the container can
+        # write them. They stay outside the trajectory/artifact trees being packed.
+        with tarfile.open(destination, "w:gz", dereference=False) as archive, \
+             tempfile.TemporaryDirectory(dir=source.parent if snapshot_sqlite else None) as temporary:
             for path in sorted(source.iterdir()):
                 archive.add(path, arcname=path.name, filter=keep)
             for index, (relative, path) in enumerate(databases.items()):
@@ -252,21 +260,25 @@ class Runs:
                     continue
                 snapshot = Path(temporary) / f"{index}.db"
                 try:
-                    original_path = path
-                    if stopped:
-                        # Stopped/removed containers have no live writer. Copy the
-                        # database and journals so SQLite can recover WAL and create
-                        # its SHM index without write access to container-owned files.
-                        # SHM is rebuilt; committed WAL frames must be retained.
-                        original_path = Path(temporary) / f"{index}-source.db"
-                        shutil.copyfile(path, original_path)
-                        for suffix in ("-wal", "-journal"):
-                            sidecar = Path(str(path) + suffix)
-                            if sidecar.exists():
-                                shutil.copyfile(sidecar, Path(str(original_path) + suffix))
-                    mode = "rw" if stopped else "ro"
-                    with closing(sqlite3.connect(original_path.as_uri() + f"?mode={mode}", uri=True)) as original, closing(sqlite3.connect(snapshot)) as backup:
-                        original.backup(backup)
+                    if snapshot_sqlite:
+                        snapshot_sqlite(path, snapshot)
+                    else:
+                        original_path = path
+                        if stopped:
+                            # Stopped/removed containers have no live writer. Copy
+                            # the database and journals to recover WAL in a writable
+                            # directory; SQLite rebuilds SHM from the committed WAL.
+                            original_path = Path(temporary) / f"{index}-source.db"
+                            shutil.copyfile(path, original_path)
+                            for suffix in ("-wal", "-journal"):
+                                sidecar = Path(str(path) + suffix)
+                                if sidecar.exists():
+                                    shutil.copyfile(sidecar, Path(str(original_path) + suffix))
+                        mode = "rw" if stopped else "ro"
+                        with closing(sqlite3.connect(original_path.as_uri() + f"?mode={mode}", uri=True)) as original, \
+                             closing(sqlite3.connect(snapshot)) as backup:
+                            original.backup(backup)
+                    with closing(sqlite3.connect(snapshot)) as backup:
                         backup.execute("PRAGMA journal_mode=DELETE")
                         # The image declares credential tables in its native database;
                         # Core remains independent of Harness-specific schemas.
@@ -277,6 +289,6 @@ class Runs:
                                 backup.execute('DELETE FROM "' + table.replace('"', '""') + '"')
                         backup.commit()
                         backup.execute("VACUUM")
-                except sqlite3.Error as exc:
+                except (sqlite3.Error, Error) as exc:
                     raise Error(f"Cannot export SQLite database {path}: {exc}") from exc
                 archive.add(snapshot, arcname=relative)
