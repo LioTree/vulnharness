@@ -45,7 +45,8 @@ def main(argv=None):
                 print(json.dumps(records, indent=2, ensure_ascii=False))
             else:
                 for record in records:
-                    print(f"{record['run_id']}\t{record['status']}\t{record['image']}")
+                    print(f"{record['run_id']}\t{record['status']}\t{record['image']}\t"
+                          f"{record.get('experiment_dir', '-')}\t{record['run_dir']}")
         elif args.action == "attach":
             record = runs.inspect(args.run_id)
             if record["status"] != "running":

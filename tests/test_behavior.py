@@ -74,6 +74,27 @@ class Behavior(unittest.TestCase):
     def new(self, **kwargs):
         return self.runs.new(self.experiment, **({"target": self.target} if not kwargs else kwargs))
 
+    def test_cli_ls_shows_experiment_and_run_directories(self):
+        import io
+        from contextlib import chdir, redirect_stdout
+        from unittest.mock import patch
+        from vulnharness.cli import main
+
+        legacy_dir = self.root / "runs" / "legacy"
+        write(legacy_dir / "run.json", {"run_id": "legacy", "container": "vulnharness-legacy",
+                                       "image": "custom:tag", "image_id": "sha256:old", "state": "removed"})
+        with chdir(self.directory):
+            started = self.runs.new("experiment/experiment.json", target=self.target)
+
+        output = io.StringIO()
+        with patch("vulnharness.runs.Docker", return_value=self.docker), redirect_stdout(output):
+            self.assertEqual(main(["--home", str(self.root), "ls"]), 0)
+
+        self.assertCountEqual(output.getvalue().splitlines(), [
+            f"{started['run_id']}\trunning\tcustom:tag\t{self.task}\t{self.root / 'runs' / started['run_id']}",
+            f"legacy\tremoved\tcustom:tag\t-\t{legacy_dir}",
+        ])
+
     def test_cli_instruction_files_config_overrides_resume_and_export(self):
         import io
         import json

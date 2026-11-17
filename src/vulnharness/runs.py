@@ -78,7 +78,8 @@ class Runs:
         (directory / "input/prompt.md").write_bytes(prompt_content)
         record = {"schema": "vulnharness.run/v1", "core_version": __version__, "run_id": ident,
                   "created_at": now(), "container": f"vulnharness-{ident}", "image": condition["image"],
-                  "environment": environment, "state": "preparing", "events": []}
+                  "experiment_dir": str(experiment_directory), "environment": environment,
+                  "state": "preparing", "events": []}
         if agents_content is not None:
             (directory / "input/AGENTS.md").write_bytes(agents_content)
             record["agents"] = {"source": condition["agents_file"], "sha256": hashlib.sha256(agents_content).hexdigest()}

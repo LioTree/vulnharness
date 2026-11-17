@@ -85,7 +85,7 @@ vulnharness new --experiment ./experiment.json --target ./target
 
 ### 查看、接入、停止与恢复
 
-用 `vulnharness ls` 找到运行 ID，再按需要选择命令。
+`vulnharness ls` 依次显示运行 ID、状态、镜像、`--experiment` 文件所在的目录和宿主机上的运行目录。两个目录均为绝对路径。缺少实验目录记录时，该列显示 `-`。运行目录中的 `input/experiment.json` 保存了该次运行使用的配置。
 
 | 命令 | 作用 |
 | --- | --- |
