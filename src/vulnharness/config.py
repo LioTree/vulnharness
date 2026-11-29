@@ -41,7 +41,8 @@ def load(path, *, prompt=None, agents=None):
     providers = config.get("providers", {})
     for name, provider in providers.items():
         require(bool(re.fullmatch(r"[A-Za-z0-9_-]+", name)), f"Invalid provider name: {name}")
-        require(provider.get("wire") in ("responses", "chat_completions"), f"providers.{name}.wire must be responses or chat_completions")
+        require(provider.get("wire") in ("responses", "chat_completions", "generate_content"),
+                f"providers.{name}.wire must be responses, chat_completions, or generate_content")
         require(bool(provider.get("base_url")), f"providers.{name}.base_url is required")
     for role, model in [("main", models["main"]), *roles.items()]:
         require(bool(model.get("model")), f"models.{role}.model is required")

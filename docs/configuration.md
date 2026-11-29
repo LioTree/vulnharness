@@ -27,7 +27,25 @@
 
 配置子代理只影响它被调用时的行为。省略 `roles.subagent` 时，由原生 Harness 或镜像内的子代理插件选择默认设置。
 
-要接入第二个服务，在 `providers` 中为它取名，在 `auth.json` 的 `providers` 下用同名保存凭据，再把相应角色的 `model` 指向该服务。凭据默认取自 `~/.vulnharness/auth.json`，也可通过 `new --auth` 选择其他凭据文件。`base_url` 是容器实际访问的地址，`wire` 按服务选择 `chat_completions` 或 `responses`。通过网关连接时，可用 `upstream_base_url` 标明上游地址，供镜像选择兼容设置；省略时按 `base_url` 判断。
+要接入第二个服务，在 `providers` 中为它取名，在 `auth.json` 的 `providers` 下用同名保存凭据，再把相应角色的 `model` 指向该服务。凭据默认取自 `~/.vulnharness/auth.json`，也可通过 `new --auth` 选择其他凭据文件。`base_url` 是容器实际访问的地址，`wire` 按服务选择 `chat_completions`、`responses` 或 `generate_content`。通过网关连接时，可用 `upstream_base_url` 标明上游地址，供镜像选择兼容设置；省略时按 `base_url` 判断。
+
+Pi Extended 和 OpenCode Vanilla 可用 `generate_content` 直连 Google AI Studio。将下列字段加入实验配置，并在 `auth.json` 中使用同名服务保存 AI Studio 凭据：
+
+```json
+{
+  "providers": {
+    "google-ai-studio": {
+      "base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "wire": "generate_content"
+    }
+  },
+  "models": {
+    "main": { "model": "google-ai-studio/gemma-4-26b-a4b-it" }
+  }
+}
+```
+
+`base_url` 包含 API 版本。对于支持 Google `thinkingLevel` 的模型，可指定模型支持的 `minimal`、`low`、`medium` 或 `high`；其他模型可省略 `effort`，使用服务默认值。
 
 ## 任务、指令与文件
 
