@@ -1,161 +1,82 @@
-# 镜像与运行时契约
+# 镜像说明
 
-本仓库在 `images/` 下维护基础镜像与官方 Harness 薄镜像。Core 保持 Harness 无关，所有 Harness 相关适配均收口在镜像内的公共 `runtime` 与极薄 `driver.py` 中。
+VulnHarness 在 `images/` 目录中维护基础镜像与 4 个 Harness 镜像。每个镜像锁定特定版本的 Harness 与运行依赖，负责挂载配置、固定轨迹输出路径以及管理会话新建与恢复。
 
-## Core ↔ Image 运行时契约
+## 镜像列表
 
-### 1. 容器目录约定
-
-| 容器路径 | 权限 | 来源 | 说明 |
+| 镜像 | 构建命令 | `config` 接收内容 | 轨迹目录 |
 | --- | --- | --- | --- |
-| `/workspace` | rw | 容器本地 | 工作目录；`files` 中指向 `/workspace/...` 的文件在此可写物化。 |
-| `/workspace/target` | ro | `--target` 或 `--fetch` 目录 | 只读任务材料。 |
-| `/workspace/artifacts` | rw | `runs/<id>/output/artifacts` | Agent 持久化产物目录。 |
-| `/vh/input` | ro | `runs/<id>/input` | `new` 时冻结的输入快照（`experiment.json`、`prompt.md`、`native/`、`files/`、`setup.sh`）。 |
-| `/vh/output` | rw | `runs/<id>/output` | 轨迹（`trajectory/`）、状态（`status.json`、`session.json`）、可选摘要（`summary.json`）与日志。 |
-| `/vh/private` | ro | `runs/<id>/private` | 解析后的密钥（`env.json`）与本次启动控制信息（`launch.json`：`container_state` + `mode`）。 |
+| `vulnharness-base` | `make base` | — | 公共底座（Ubuntu 24.04、Python、Git、Docker CLI/Daemon） |
+| `vulnharness-pi` | `make pi` | Pi 配置目录或文件（`settings.json`、`models.json` 等） | `output/trajectory/pi/` |
+| `vulnharness-opencode` | `make opencode` | `opencode.json`（支持 JSONC）或配置目录 | `output/trajectory/opencode/` |
+| `vulnharness-codex` | `make codex` | `config.toml` 或配置目录 | `output/trajectory/codex/` |
+| `vulnharness-grok` | `make grok` | `config.toml` 或配置目录 | `output/trajectory/grok/` |
 
-### 2. 入口、终端与保活
+## 各镜像使用说明
 
-- 容器由 Core 以 `docker create -i -t` 创建，入口命令固定为 `vulnharness-entry`（以 `tini` 作为 PID 1）。
-- **首次容器初始化（`container_state == "fresh"`）**：公共 `runtime` 依次完成：
-  1. 将 `/vh/input/files/` 可写铺设到对应目标路径（保留可执行位）；
-  2. 将 `/vh/input/native/` 复制到该 Harness 对应的可写配置路径；
-  3. 若存在 `/vh/input/setup.sh`，在 `/workspace` 中执行（失败则写错误状态并退出）；
-  4. 调用 Harness `driver.py` 校验会话并启动前台 TUI。
-- **已有容器恢复（`container_state == "reused"`）**：跳过上述铺设与 `setup.sh`，保留容器内已修改的可写文件与配置，直接由 `driver.py` 恢复原会话。
-- **Docker 原生 PTY**：
-  - 后台无客户端启动时，`runtime` 在检测到 PTY 尺寸为 `0x0` 时通过 `TIOCSWINSZ` 设为默认尺寸（`140x45`），防止 TUI 初始排版异常；
-  - 宿主机 `vulnharness attach` 使用 `docker attach --sig-proxy=false --detach-keys="ctrl-],d"`（避免与 Pi 的 `Ctrl-p` 冲突），将 `Ctrl-] d` 产生的退出码 `1`（`read escape sequence`）识别为正常分离，并在退出时复位宿主机终端并发送 `OSC 7501 state=clear`。
-- **退出收尾**：主进程退出时，`runtime` 写回终态并修正 `output/artifacts/` 与 `output/trajectory/` 权限，确保宿主机所有者可直接读取。
+### Pi（`vulnharness-pi`）
 
-### 3. Driver 职责边界与镜像构建规范
+- **配置**：`config` 传入包含 `settings.json` / `models.json` 的目录（或单个文件），物化到 Pi 的可写 Agent 配置目录；密钥通过 `secrets` 注入并在 `models.json` 中用 `$ENV_NAME` 引用。
+- **项目指令与扩展**：项目级 `AGENTS.md`、Skills 和本地扩展可通过 `files` 或 `mounts` 投放；远程扩展在 `settings.json` 的 `packages` 中声明。如需预装带复杂依赖的固定扩展组合，可基于 `vulnharness-pi` 构建派生镜像。
+- **会话与恢复**：镜像固定会话目录至 `output/trajectory/pi/sessions/`，禁用自动更新，`resume` 时按已记录的会话 ID 打开对应 JSONL 文件。
 
-每个 Harness 的 `driver.py` 只负责：
-1. 固定原生会话与轨迹的落盘位置到 `/vh/output/trajectory/<harness>/`；
-2. 禁用客户端自动更新；
-3. 按 `launch.json` 决定创建新会话（发送 `/vh/input/prompt.md`）或严格按 `session.json` 恢复原会话（原会话缺失时直接报错，不静默新建空会话或重发首条 prompt）；
-4. 不静默放宽用户在原生配置中显式声明的安全/审批策略；
-5. 可选产出只读 `output/summary.json`（摘要提取失败不得阻塞运行）。
+### OpenCode（`vulnharness-opencode`）
 
-所有官方 Dockerfile 须**锁定 CLI 精确版本与镜像 tag**，并将 `COPY runtime/` 与 `COPY driver.py` 置于依赖安装之后以复用构建缓存。
+- **配置**：`config` 传入 `opencode.json`（支持 JSONC 与 `provider/model#variant` 语法）或配置目录，模型、工具权限与 MCP 均按 `opencode.json` 配置生效。
+- **自定义网关提示**：若指向只提供单个主模型的自定义网关，建议在 `opencode.json` 中显式设置 `agents.title.model`，避免后台标题生成请求发往默认小模型。
+- **会话与恢复**：镜像固定 `OPENCODE_DB` 位于 `output/trajectory/opencode/opencode.db`，`resume` 时核对原会话 ID 存在后再续接。
 
-## 官方薄镜像一览
+### Codex（`vulnharness-codex`）
 
-| 镜像 | Harness 与基线版本 | 原生配置落点 | 轨迹目录 | 会话与恢复机制 |
-| --- | --- | --- | --- | --- |
-| `vulnharness-base` | Ubuntu 24.04 + `tini` + Python + Git + 嵌套 Docker CLI/Daemon | — | — | 所有 Harness 镜像的公共底座 |
-| `vulnharness-pi` | Pi `1.5.2+` | Agent 目录（`models.json`、`settings.json`） | `/vh/output/trajectory/pi/sessions/` | Driver 固定 `--session-dir` 与会话 ID，恢复时核对 JSONL 表头 |
-| `vulnharness-opencode` | OpenCode `2.2.7+` | `opencode.json`（支持 JSONC 与 `provider/model#variant`） | `/vh/output/trajectory/opencode/`（含 `opencode.db`） | 固定 `OPENCODE_DB`，校验显式请求模型并在 `session_v2` 核对旧 ID |
-| `vulnharness-codex` | Codex `0.170.0+` | `$CODEX_HOME/config.toml` | `/vh/output/trajectory/codex/sessions/` | 兼容 `.jsonl` 与 `.jsonl.zst` 压缩 rollout 及 SQLite 状态 |
-| `vulnharness-grok` | Grok Build `1.0.92+`（静态链接单二进制） | `$GROK_HOME/config.toml` | `/vh/output/trajectory/grok/sessions/` | Driver 预设 UUID，以固定 cwd 执行 `grok -s <uuid>` 新建、`grok -r <uuid>` 恢复 |
+- **配置**：`config` 传入 `config.toml` 或配置目录，物化到可写的 `$CODEX_HOME`。指向自定义 OpenAI 兼容网关时，使用顶层 `openai_base_url` 并设置 `forced_login_method = "api"`，不要覆写保留段 `[model_providers.openai]`。
+- **项目指令与工具**：支持 `/workspace/AGENTS.md`、`.agents/skills` 与 `[mcp_servers]` 配置。
+- **会话与恢复**：会话 rollout 持久化在 `output/trajectory/codex/sessions/`（同时兼容 `.jsonl` 与 `.jsonl.zst` 压缩格式），`resume` 时自动续接原线程。
 
-> **关于 Pi 扩展**：官方默认仅提供薄镜像 `vulnharness-pi`。常用自包含扩展通过原生 `settings.json` 的 `packages` 或 `files`/`mounts` 加载；需要预装多个复杂 peer 依赖扩展时，可基于 `vulnharness-pi` 编写固定版本的派生镜像。
+### Grok Build（`vulnharness-grok`）
 
-## 多容器 OAuth 与代理网关接入
+- **配置**：`config` 传入 `config.toml` 或配置目录，物化到可写的 `$GROK_HOME`（建议配置 `[cli] auto_update = false`）。接入自定义 `base_url` 时，建议同时指定 `models.session_summary` 与 `models.prompt_suggestion`。
+- **项目指令与工具**：支持 `/workspace/AGENTS.md`、`CLAUDE.md`、`.agents/skills` 与 `[mcp_servers]` 配置。
+- **会话与恢复**：镜像在新建时为运行分配固定 UUID，并将 `$GROK_HOME/sessions/` 持久化至 `output/trajectory/grok/sessions/`，`resume` 时按同一 UUID 续接原会话。
 
-在容器内同时运行多个同类型 Harness 时，认证方式按客户端原生锁能力选用：
+## OAuth 与多容器认证
 
-| Harness | 推荐多容器认证方式 | 关键约束与注意事项 |
-| --- | --- | --- |
-| **Grok Build** | 1. 共享宿主机可写认证父目录 + `GROK_AUTH_PATH`<br>2. `XAI_API_KEY` 或 `CLIProxyAPI` | 必须挂载**父目录**（如 `/auth/grok`，`read_only: false`），供同级 `auth.json.lock` 与原子 `rename` 在网络刷新期间全程持锁；接入自定义网关时须同时固定 `models.session_summary` 与 `models.prompt_suggestion`。 |
-| **Pi** | 1. 共享宿主机可写认证父目录（`PI_CODING_AGENT_DIR`）<br>2. API Key 或 `CLIProxyAPI` | 共享父目录以保留 `proper-lockfile` 跨进程锁；每场运行通过独立的 `/workspace/.pi/settings.json` 与 `--session-dir` 隔离设置与会话。接入 `CLIProxyAPI` 时覆写内置 `openai`（带 `/v1`），不可对内置 `openai-codex` 传普通网关 key。 |
-| **OpenCode** | 1. API Key 或 `CLIProxyAPI`<br>2. 共享 OAuth 时同挂数据库目录与 `state/locks` | OpenCode `2.2.7` 的 `credential` 与 `session_v2` 共用 `opencode.db`（WAL），跨容器并发刷新需共享同一 DB 与锁目录；分享轨迹前须剥离凭据。接入 `CLIProxyAPI` 时显式固定 `agents.title.model`，避免后台标题请求发往未路由的小模型。 |
-| **Codex** | 1. 常规并发走 `CLIProxyAPI`（API-key 模式）<br>2. 需 100% 原生时单容器独占登录 / 独立 `device-auth` / 企业 `CODEX_ACCESS_TOKEN` | Codex `0.170.0` 网络刷新阶段不持跨进程锁，不可把同一登录快照复制给多个并发容器。接 `CLIProxyAPI` 须使用顶层 `openai_base_url` + `forced_login_method = "api"`，不可写 `[model_providers.openai].base_url`。 |
-| **Google 模型** | Google AI Studio API Key / Vertex AI | 容器内统一走 API Key 或云身份路径，不挂载 Google 个人桌面 OAuth 登录态。 |
+除最简单的 API Key（通过 `.env` + `secrets` 注入）外，也可以在容器内使用各 Harness 的 OAuth 账号登录。由于 OAuth 的 `refresh_token` 往往会在刷新时轮转失效，**不要直接把同一份登录文件复制给多个并行容器**；应按各 Harness 的锁机制选择对应方式：
 
-## 常用原生配置示例
+- **Pi**：支持跨容器并发刷新。将宿主机上专用的可写认证**父目录**通过 `mounts`（`read_only: false`）挂入容器，并在 `env` 中设置 `PI_CODING_AGENT_DIR` 指向该目录；每场运行的不同设置可通过 `files` 放到项目级 `/workspace/.pi/settings.json` 隔离。
+- **Grok Build**：支持跨容器并发刷新。将宿主机上专用的可写认证**父目录**通过 `mounts`（`read_only: false`）挂入容器，并在 `env` 中设置 `GROK_AUTH_PATH` 指向该目录下的 `auth.json`（务必挂载父目录而非单个文件，确保同级锁文件和原子写回生效）。
+- **OpenCode**：OAuth 凭据与会话记录共用同一个 `opencode.db`，多容器共用数据库会破坏按场独立归档与会话隔离。多容器并发建议使用 API Key 或兼容网关；仅单容器独立登录时在容器内使用 OAuth（对外分享轨迹前注意清理数据库内的凭据表）。
+- **Codex**：网络刷新阶段缺少跨容器文件锁。多容器并发建议使用 API Key（或本地兼容网关）、工作区 `CODEX_ACCESS_TOKEN`，或为持久容器分别执行 `codex login --device-auth`。
 
-以下示例假设宿主机运行了 `CLIProxyAPI`（监听 `8317`），并在 `experiment.json` 中配置了 `extra_hosts: {"host.docker.internal": "host-gateway"}` 与 `secrets: {"CLIPROXY_GATEWAY_KEY": "CLIPROXY_GATEWAY_KEY"}`。
-
-### Pi 覆写内置 Provider（`pi/models.json`）
-
-```json
-{
-  "providers": {
-    "openai": {
-      "baseUrl": "http://host.docker.internal:8317/v1",
-      "apiKey": "$CLIPROXY_GATEWAY_KEY"
-    },
-    "anthropic": {
-      "baseUrl": "http://host.docker.internal:8317",
-      "apiKey": "$CLIPROXY_GATEWAY_KEY"
-    },
-    "google": {
-      "baseUrl": "http://host.docker.internal:8317/v1beta",
-      "apiKey": "$CLIPROXY_GATEWAY_KEY"
-    }
-  }
-}
-```
-
-> 随包目录未收录的新模型 ID 需在对应 provider 的 `models[]` 中显式声明 `id`、`api`、`input`、`reasoning`、`contextWindow` 与 `maxTokens`。
-
-### OpenCode 覆写内置 OpenAI（`opencode.json`）
-
-```json
-{
-  "model": { "providerID": "openai", "model": "gpt-6.1-sol" },
-  "providers": {
-    "openai": {
-      "env": ["CLIPROXY_GATEWAY_KEY"],
-      "settings": {
-        "baseURL": "http://host.docker.internal:8317/v1",
-        "transport": "http"
-      }
-    }
-  },
-  "agents": {
-    "title": { "model": { "providerID": "openai", "model": "gpt-6.1-sol" } }
-  }
-}
-```
-
-> OpenCode 覆写 `anthropic` 时基址须带 `/v1`，覆写 `google` 时带 `/v1beta`。
-
-### Codex 覆写内置 OpenAI（`codex/config.toml`）
-
-```toml
-model = "gpt-6.2-sol"
-model_provider = "openai"
-openai_base_url = "http://host.docker.internal:8317/v1"
-forced_login_method = "api"
-```
-
-### Grok Build 接入自定义网关（`grok/config.toml`）
-
-```toml
-[cli]
-auto_update = false
-
-[models]
-default = "gateway-main"
-session_summary = "gateway-main"
-prompt_suggestion = "gateway-main"
-
-[model.gateway-main]
-model = "gpt-6.2-sol"
-base_url = "http://host.docker.internal:8317/v1"
-env_key = "CLIPROXY_GATEWAY_KEY"
-api_backend = "chat_completions"
-```
-
-若使用 Grok Build 原生账号多容器共享登录，在 `experiment.json` 中挂载可写认证父目录并设置 `GROK_AUTH_PATH`：
+以 Grok Build 多容器共享 OAuth 登录目录为例，可在 `experiment.json` 中这样配置：
 
 ```json
 {
   "env": {
     "GROK_AUTH_PATH": "/auth/grok/auth.json"
   },
-  "environment": {
-    "mounts": [
-      { "source": "~/.vh-shared-auth/grok", "target": "/auth/grok", "read_only": false }
-    ]
-  }
+  "mounts": [
+    { "source": "~/.vh-auth/grok", "target": "/auth/grok", "read_only": false }
+  ]
 }
 ```
 
-## 容器嵌套与自定义镜像
+## 容器嵌套
 
-- **容器嵌套**：`vulnharness-base` 内置 Docker Daemon、CLI 与 Compose；在 `experiment.json` 中设置 `"environment": {"runtime": "sysbox-runc"}` 即可在容器内运行嵌套 Docker。建议在 `AGENTS.md` 中约定将环境复现文件（`Dockerfile` / `docker-compose.yaml`）保存在 `/workspace/artifacts`，便于 `down` 后快速重建。
-- **自定义镜像**：任何基于 `vulnharness-base`、遵守上述 `/vh/{input,output,private}` 契约并提供 `vulnharness-entry` 的镜像均可直接由 Core 调度，无需修改 Core 代码。
+镜像均包含 Docker Daemon、CLI 与 Compose。需要在容器内构建或运行嵌套容器时，在 `experiment.json` 中设置：
+
+```json
+{
+  "runtime": "sysbox-runc"
+}
+```
+
+建议在需要环境任务指令中约定将环境复现文件（如 `Dockerfile`、`docker-compose.yaml`）保存在 `/workspace/artifacts`，以便在 `down` 删除容器后仍能快速重建环境并节省存储空间。
+
+## 制作自定义镜像
+
+你可以基于 `vulnharness-base` 封装任意 Coding Agent，只需遵守以下容器契约即可直接被 Core 调度：
+
+1. 提供入口命令 `vulnharness-entry`，在首次初始化容器时依次物化 `/vh/input/files/`、`/vh/input/native/` 并执行 `/vh/input/setup.sh`（若存在），再启动前台交互式 TUI；初始化失败直接非零退出，就绪后 TUI 退出时复位终端并退回交互式 `bash`。
+2. 保持 `/workspace/target` 为只读任务材料、`/workspace/artifacts` 为持久化产物目录。
+3. 从 `/vh/private` 读取注入的敏感环境变量与运行模式（新建或恢复），不将密钥写入可分享输出。
+4. 将原生轨迹、就绪状态（`status.json`）与会话标识（`session.json`）写入 `/vh/output`，并在进程退出时保证宿主机所有者对输出目录可读。
