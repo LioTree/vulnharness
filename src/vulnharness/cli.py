@@ -3,11 +3,39 @@ import json
 import os
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .docker import ENTRY
 from .runs import Runs
 from .util import Error
+
+
+def duration_since(timestamp, now):
+    seconds = int((now - datetime.fromisoformat(timestamp)).total_seconds())
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute"), (1, "second")):
+        if seconds >= size:
+            count = seconds // size
+            return f"{count} {unit}{'s' if count != 1 else ''}"
+    return "Less than a second"
+
+
+def print_runs(records):
+    now = datetime.now(timezone.utc)
+    rows = [("RUN ID", "IMAGE", "EXPERIMENT", "CREATED", "STATUS")]
+    for record in records:
+        experiment_dir = record.get("experiment_dir")
+        experiment = (Path(experiment_dir).name or experiment_dir) if experiment_dir else "-"
+        created_at = record.get("created_at")
+        created = f"{duration_since(created_at, now)} ago" if created_at else "-"
+        status = record["status"].capitalize()
+        if record["status"] == "running":
+            started_at = record["container_state"].get("StartedAt")
+            status = f"Up {duration_since(started_at, now)}" if started_at else "Up"
+        rows.append((record["run_id"], record["image"], experiment, created, status))
+    widths = [max(map(len, column)) for column in zip(*rows)]
+    for row in rows:
+        print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
 
 
 def main(argv=None):
@@ -25,6 +53,7 @@ def main(argv=None):
     new.add_argument("--auth", help="Explicit auth/v1 file (default HOME/auth.json)")
     new.add_argument("--timeout", type=float, default=600, help="Startup wait in seconds; a timeout retains the container")
     ls = sub.add_parser("ls")
+    ls.add_argument("-a", "--all", action="store_true", help="Show all runs (default: running only)")
     ls.add_argument("--json", action="store_true")
     for name in ("inspect", "attach", "stop", "down", "resume", "export"):
         command = sub.add_parser(name)
@@ -41,12 +70,17 @@ def main(argv=None):
             print(json.dumps({key: result[key] for key in ("run_id", "run_dir", "status")}, indent=2))
         elif args.action == "ls":
             records = [runs.inspect(record["run_id"]) for record in runs.records()]
+            if not args.all:
+                records = [record for record in records if record["status"] == "running"]
+            records.sort(key=lambda record: record.get("created_at", ""), reverse=True)
             if args.json:
+                for record in records:
+                    record["last_started_at"] = next(
+                        (event["at"] for event in reversed(record.get("events", []))
+                         if event["event"] in ("started", "resumed")), None)
                 print(json.dumps(records, indent=2, ensure_ascii=False))
             else:
-                for record in records:
-                    print(f"{record['run_id']}\t{record['status']}\t{record['image']}\t"
-                          f"{record.get('experiment_dir', '-')}\t{record['run_dir']}")
+                print_runs(records)
         elif args.action == "attach":
             record = runs.inspect(args.run_id)
             if record["status"] != "running":

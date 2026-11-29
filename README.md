@@ -85,7 +85,9 @@ vulnharness new --experiment ./experiment.json --target ./target
 
 ### 查看、接入、停止与恢复
 
-`vulnharness ls` 依次显示运行 ID、状态、镜像、`--experiment` 文件所在的目录和宿主机上的运行目录。两个目录均为绝对路径。缺少实验目录记录时，该列显示 `-`。运行目录中的 `input/experiment.json` 保存了该次运行使用的配置。
+`vulnharness ls` 只列出正在运行的任务，`vulnharness ls -a`（`--all`）列出全部。两种模式都按创建时间从新到旧排序，也可以加 `--json`。
+
+列表显示运行 ID、镜像、实验目录名、距创建的时间和状态。运行中的容器在 `STATUS` 列显示本次启动后的时长（如 `Up 5 minutes`）。需要完整路径、精确创建时间或最近一次成功启动时间，使用 `vulnharness ls --json`。
 
 | 命令 | 作用 |
 | --- | --- |

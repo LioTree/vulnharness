@@ -74,9 +74,12 @@ class Behavior(unittest.TestCase):
     def new(self, **kwargs):
         return self.runs.new(self.experiment, **({"target": self.target} if not kwargs else kwargs))
 
-    def test_cli_ls_shows_experiment_and_run_directories(self):
+    def test_cli_ls_shows_compact_table_and_keeps_json_details(self):
         import io
+        import json
+        import re
         from contextlib import chdir, redirect_stdout
+        from datetime import datetime, timedelta, timezone
         from unittest.mock import patch
         from vulnharness.cli import main
 
@@ -85,15 +88,72 @@ class Behavior(unittest.TestCase):
                                        "image": "custom:tag", "image_id": "sha256:old", "state": "removed"})
         with chdir(self.directory):
             started = self.runs.new("experiment/experiment.json", target=self.target)
+        run_dir = Path(started["run_dir"])
+        snapshot = datetime.now(timezone.utc)
+        created_at = (snapshot - timedelta(days=2, hours=12)).isoformat()
+        self.docker.containers[started["container"]]["State"]["StartedAt"] = (
+            snapshot - timedelta(hours=3, minutes=30)).isoformat()
+        record = read(run_dir / "run.json")
+        record["created_at"] = created_at
+        write(run_dir / "run.json", record)
 
-        output = io.StringIO()
-        with patch("vulnharness.runs.Docker", return_value=self.docker), redirect_stdout(output):
-            self.assertEqual(main(["--home", str(self.root), "ls"]), 0)
+        def ls(*flags):
+            output = io.StringIO()
+            with patch("vulnharness.runs.Docker", return_value=self.docker), redirect_stdout(output):
+                self.assertEqual(main(["--home", str(self.root), "ls", *flags]), 0)
+            return output.getvalue()
 
-        self.assertCountEqual(output.getvalue().splitlines(), [
-            f"{started['run_id']}\trunning\tcustom:tag\t{self.task}\t{self.root / 'runs' / started['run_id']}",
-            f"legacy\tremoved\tcustom:tag\t-\t{legacy_dir}",
+        self.assertEqual([re.split(r" {2,}", line) for line in ls("-a").splitlines()], [
+            ["RUN ID", "IMAGE", "EXPERIMENT", "CREATED", "STATUS"],
+            [started["run_id"], "custom:tag", "experiment", "2 days ago", "Up 3 hours"],
+            ["legacy", "custom:tag", "-", "-", "Removed"],
         ])
+        current, legacy = json.loads(ls("-a", "--json"))
+        self.assertEqual(current["experiment_dir"], str(self.task))
+        self.assertEqual(current["run_dir"], str(run_dir))
+        self.assertEqual(current["created_at"], created_at)
+        self.assertEqual(current["last_started_at"], started["events"][-1]["at"])
+        self.assertEqual(legacy["run_dir"], str(legacy_dir))
+
+    def test_cli_ls_filters_running_and_lists_newest_first(self):
+        import io
+        import json
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from vulnharness.cli import main
+
+        resumed_at = "2026-11-05T00:00:00+00:00"
+        for ident, day, running in (("aaa", 2, False), ("bbb", 3, True), ("ccc", 1, True), ("ddd", 4, None)):
+            container = f"vulnharness-{ident}"
+            if running is not None:
+                self.docker.containers[container] = {"State": {"Running": running}}
+            events = [{"event": "started", "at": "2026-11-02T01:00:00+00:00"},
+                      {"event": "resumed", "at": resumed_at},
+                      {"event": "resume_failed", "at": "2026-11-06T00:00:00+00:00"}] if ident == "aaa" else []
+            write(self.root / "runs" / ident / "run.json", {
+                "run_id": ident, "created_at": f"2026-11-0{day}T00:00:00+00:00",
+                "container": container, "image": "custom:tag", "image_id": "sha256:fixture",
+                "state": "running" if running else "stopped" if running is False else "removed", "events": events,
+            })
+
+        for flags, expected in (([], ["bbb", "ccc"]), (["--json"], ["bbb", "ccc"]),
+                                (["-a"], ["ddd", "bbb", "aaa", "ccc"]),
+                                (["--all", "--json"], ["ddd", "bbb", "aaa", "ccc"])):
+            with self.subTest(flags=flags):
+                output = io.StringIO()
+                with patch("vulnharness.runs.Docker", return_value=self.docker), redirect_stdout(output):
+                    self.assertEqual(main(["--home", str(self.root), "ls", *flags]), 0)
+                if "--json" in flags:
+                    rows = json.loads(output.getvalue())
+                    self.assertEqual([row["run_id"] for row in rows], expected)
+                    if "--all" in flags:
+                        self.assertEqual(rows[2]["last_started_at"], resumed_at)
+                        self.assertIsNone(rows[0]["last_started_at"])
+                else:
+                    rows = output.getvalue().splitlines()[1:]
+                    self.assertEqual([row.split()[0] for row in rows], expected)
+                    if "-a" in flags:
+                        self.assertTrue(rows[2].endswith("  Stopped"))
 
     def test_cli_instruction_files_config_overrides_resume_and_export(self):
         import io
