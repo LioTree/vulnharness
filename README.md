@@ -1,24 +1,16 @@
 # VulnHarness
 
-VulnHarness 是面向 Agent 控制变量实验 的容器化运行工具。它将 Pi Teams、Codex、OpenCode 等 Harness 放进隔离容器中，锁定 目标环境、模型、智能体框架、提示词、Skills 与 MCP 等核心变量，确保每次对照只改变指定变量，并完整留存原始会话轨迹，用于代码审计等复杂任务的横向评测。
+VulnHarness 是面向 Coding Agent 多变量并行实验的容器化运行工具。它让 Pi、OpenCode、Codex、Grok Build 等 Agent 在隔离容器中从同一份只读材料出发，使用各自的配置文件运行，并按场次自动归档输入快照、产物与完整会话轨迹。
 
 ## 为什么需要 VulnHarness
 
-**同一个代码审计任务，换一套 Harness，结果会怎样？** 也可以固定 Harness，比较模型、提示词、Skills 或 MCP 工具对成功率、耗时与 Token 消耗的影响。
+面对同一个任务，不同的 Harness、模型、提示词或工具组合，往往会带来截然不同的结果。但手动做横向对比非常麻烦，既要保证每次运行的初始状态一致、工作区互不污染，又要同时管理多个后台会话的接入、暂停与恢复；运行结束后，还得把零散的配置、产物和执行轨迹一一对齐。
 
-手动控制变量进行实验往往非常繁琐：改一项配置很简单，但要让每次重复运行都从相同的目标状态和独立会话开始，管理多组不同 Harness 实验的启动、中断与恢复，再将每场运行的配置、轨迹和产物准确对应起来，需要不少额外工作。VulnHarness 将这些重复操作统一管理，让研究者更方便地把一次尝试扩展为一组可比较的实验。
-
-[VulnHarness Bench](https://github.com/LioTree/vulnharness-bench) 用于分享实验配置、会话轨迹、产物和核验结果。
-
-## 实验配置与 Harness 镜像
-
-VulnHarness 用一份统一配置文件 `experiment.json` 定义实验方案：选择哪个 Harness 镜像、使用什么模型与推理强度、传入什么提示词，以及加载哪些 Skills 和 MCP 工具。
-
-每个 Harness 镜像提供特定版本的 Harness 及其基础运行依赖，负责将统一配置转换为该 Harness 的原生配置，并处理启动、终端接入和会话恢复。
+VulnHarness 将容器隔离、输入快照与生命周期管理集成，从而随时能拉起一组标准化的对照实验，把“凭感觉评估”变成可复现、可复盘的确定结果。
 
 ## 安装
 
-需要 Python 3.11+、Git 和当前用户可访问的 Docker。在 Core 仓库根目录执行：
+需要 Python 3.11+、Git 和当前用户可访问的 Docker。在仓库根目录安装 CLI：
 
 ```sh
 python3 -m venv .venv
@@ -26,87 +18,105 @@ source .venv/bin/activate
 pip install -e .
 ```
 
-下文先用 Pi 镜像 `vulnharness-pi-extended:0.1.0`。如需构建，在 [Images 仓库](https://github.com/LioTree/vulnharness-images)的根目录依次执行 `make base` 和 `make pi-extended`。
-
-## 运行一个实验
-
-在自己的实验目录中准备三项输入：
-
-- `target/`：本次任务要用的源码、数据或其他材料。
-- `prompt.md`：给 Agent 的任务说明。容器内的材料在 `/workspace/target`，需要留存的产物写入 `/workspace/artifacts`。
-- `experiment.json`：本次使用的镜像与模型配置，格式见下文。
-
-### 准备配置
-
-用 `mkdir -p ~/.vulnharness` 创建配置目录，在 `~/.vulnharness/auth.json` 中填入 CommandCode API key。
-
-```json
-{
-  "schema": "vulnharness.auth/v1",
-  "providers": {
-    "commandcode": { "type": "api_key", "key": "YOUR_API_KEY" }
-  }
-}
-```
-
-将下面的配置保存为 `experiment.json`。更换模型服务时，按[配置参考](docs/configuration.md)调整 `providers` 和 `models.main`。
-
-```json
-{
-  "schema": "vulnharness.experiment-file/v1",
-  "image": "vulnharness-pi-extended:0.1.0",
-  "models": {
-    "main": { "model": "commandcode/deepseek/deepseek-v4.1-flash", "effort": "low" }
-  },
-  "providers": {
-    "commandcode": {
-      "base_url": "https://api.commandcode.ai/provider/v1",
-      "wire": "chat_completions",
-      "upstream_base_url": "https://api.deepseek.com"
-    }
-  },
-  "prompt_file": "./prompt.md"
-}
-```
-
-### 启动与对照
-
-在实验目录中启动第一场运行：
+构建基础镜像与所需 Harness 镜像（全部镜像见[镜像说明](docs/images.md)）：
 
 ```sh
-vulnharness new --experiment ./experiment.json --target ./target
+make base
+make pi
+make codex
 ```
 
-`new` 将目标目录只读挂载到容器，返回运行 ID（`run_id`）和宿主机上的运行目录（`run_dir`）。用 `vulnharness attach <run-id>` 接入原生界面。按 `Ctrl-b` 再按 `d` 断开，运行会继续。
+## 快速开始
 
-要与 OpenCode 对照，先准备好镜像（可在 Images 仓库执行 `make opencode`）。在实验目录中只改 `experiment.json` 的 `image` 为 `vulnharness-opencode:0.1.0`，再执行同一条 `new` 命令。
+假设你要用同一任务对比两份 `AGENTS.md`，或对比 Pi 与 Codex 的表现。典型的实验目录长这样：
 
-两次运行各有自己的 `run_dir`。打开 `input/experiment.json` 核对每场使用的配置，在 `output/artifacts/` 比较产物，在 `output/trajectory/` 查看各自的会话轨迹。
+```text
+my-eval/
+├── target/               # 只读任务材料（源码、文档、样本等）
+├── prompt.md             # 首条任务说明，约定最终产物写入 /workspace/artifacts
+├── AGENTS.md             # 实验指令文件
+├── pi/                   # Pi 配置目录
+│   └── settings.json
+└── experiment.json       # VulnHarness 容器与输入清单
+```
 
-### 查看、接入、停止与恢复
+### 1. 准备密钥
 
-`vulnharness ls` 只列出正在运行的任务，`vulnharness ls -a`（`--all`）列出全部。两种模式都按创建时间从新到旧排序，也可以加 `--json`。
+在 `~/.vulnharness/.env`（建议权限 `0600`）中保存模型服务密钥：
 
-列表显示运行 ID、镜像、实验目录名、距创建的时间和状态。运行中的容器在 `STATUS` 列显示本次启动后的时长（如 `Up 5 minutes`）。需要完整路径、精确创建时间或最近一次成功启动时间，使用 `vulnharness ls --json`。
+```dotenv
+OPENAI_API_KEY=sk-...
+```
+
+### 2. 准备配置
+
+`pi/settings.json`：
+
+```json
+{
+  "defaultProvider": "openai",
+  "defaultModel": "gpt-5.4",
+  "defaultThinkingLevel": "medium"
+}
+```
+
+`experiment.json` 描述容器、输入文件和需要注入的密钥名（完整字段见[配置参考](docs/configuration.md)）：
+
+```json
+{
+  "image": "vulnharness-pi:0.2.0",
+  "prompt_file": "./prompt.md",
+  "config": "./pi",
+  "files": [
+    { "source": "./AGENTS.md", "target": "/workspace/AGENTS.md" }
+  ],
+  "secrets": ["OPENAI_API_KEY"]
+}
+```
+
+### 3. 启动一组并行对照
+
+在 `my-eval/` 目录下启动第一场运行。结果默认保存在 `experiment.json` 同级的 `runs/` 目录；做多组对照时可用 `--runs-dir` 指定统一的输出目录，将同批实验汇总在一起：
+
+```sh
+vulnharness new --experiment ./experiment.json --target ./target --runs-dir ./runs/audit-01
+```
+
+接着只替换一个变量再启动对照组（例如更换一份 `AGENTS.md`，或换另一份使用 Codex 镜像的配置），指向同一个 `--runs-dir`：
+
+```sh
+vulnharness new --experiment ./experiment.json --target ./target \
+  --runs-dir ./runs/audit-01 --file ./AGENTS-strict.md:/workspace/AGENTS.md
+```
+
+两场运行各自在后台容器里启动，互不干扰。随时接入任意一场的 TUI 观察进展或直接追问：
+
+```sh
+vulnharness attach <run-id>
+```
+
+按 `Ctrl-]` 再按 `d` 断开终端，容器与 Agent 继续在后台运行。运行结束后，直接在工作区的 `./runs/audit-01/<run>/` 下就能对比每场结果：
+
+- `input/`：本次实际使用的冻结配置、提示词与文件快照；
+- `output/artifacts/`：容器内 `/workspace/artifacts` 保存的产出物；
+- `output/trajectory/`：Harness 会话轨迹。
+
+## 常用命令
 
 | 命令 | 作用 |
 | --- | --- |
-| `vulnharness inspect <run-id>` | 查看运行状态和目录。 |
-| `vulnharness attach <run-id>` | 接入正在运行的 Harness 界面。 |
-| `vulnharness stop <run-id>` | 停止并保留容器。 |
-| `vulnharness down <run-id>` | 停止并删除容器，保留会话与产物。 |
-| `vulnharness resume <run-id>` | 重新启动原容器，接续会话。原容器已删除时，重建容器并挂载原目标和会话数据。 |
+| `vulnharness new` | 冻结输入并创建运行；支持 `--runs-dir`、`--prompt`、`--file`、`--env-file`、`--attach`。 |
+| `vulnharness ls` | 列出正在运行的任务；支持 `-a/--all`、`--runs-dir <dir>`、`--json`，按创建时间倒序。 |
+| `vulnharness inspect <run-id>` | 查看运行元数据、目录路径与容器状态。 |
+| `vulnharness attach <run-id>` | 接入运行中的容器终端（`Ctrl-] d` 断开）。 |
+| `vulnharness stop <run-id>` | 停止并保留容器及容器内可写工作文件，可无损 `resume`。 |
+| `vulnharness down <run-id>` | 停止并删除容器，保留 `input/`、`output/artifacts/` 与 `output/trajectory/`。 |
+| `vulnharness resume <run-id>` | 恢复容器并续接原会话；容器已 `down` 时自动重建容器、重铺初始文件并续接原会话。 |
+| `vulnharness rm <run-id>...` | 停止并删除指定运行（或 `--runs-dir <dir>` 下全部运行）对应的容器与本地记录。 |
 
-Harness 进程退出时，容器也会停止并保留。
+在界面内退出 Harness 后，容器会保留并退回到交互式 `bash`，方便继续检查现场或手动运行命令；在 `bash` 中执行 `exit`（或在宿主机执行 `vulnharness stop`）后容器才会停止并保留。
 
-### 通过脚本准备任务材料
+## 文档
 
-```sh
-vulnharness new --experiment ./experiment.json --fetch ./fetch.sh
-```
-
-同一脚本路径使用固定的准备目录 `~/.vulnharness/targets/<target-id>/target/`，`<target-id>` 由 Core 按脚本的宿主机绝对路径分配。脚本在该目录中准备代码、数据、配置等任务材料，成功返回 `0`，失败返回非零退出码。Core 仅在成功后记录准备完成及实际执行的脚本，并将该目录只读挂载到容器的 `/workspace/target`。
-
-后续运行自动复用已准备的目录；脚本失败或目录被删除时重新执行。同一目标的并发启动共用一次准备过程，其余运行等待准备完成。需要重新准备时，在使用 `--fetch` 的 `new` 命令中添加 `--refetch`。
-
-fetch 准备的任务材料保存在上述共享目录中，`stop`、`down` 和 `resume` 均不重新执行脚本。复用这些材料的运行在导出时也会带上实际使用的 `fetch.sh`。
+- [配置参考](docs/configuration.md)：`experiment.json` 完整字段、四类输入原语（`config` / `files` / `mounts` / `setup_script`）、密钥注入与生命周期语义。
+- [镜像说明](docs/images.md)：Pi、OpenCode、Codex、Grok Build 镜像用法、多容器认证、嵌套 Docker 与自定义镜像约定。

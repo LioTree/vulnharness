@@ -1,295 +1,358 @@
-import copy
-import hashlib
+"""Run directories, private state, the global index and the run lifecycle."""
+
+import fcntl
 import os
 import shutil
-import sqlite3
-import tarfile
-import tempfile
-import uuid
-from contextlib import closing
+import time
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
+from secrets import token_hex
 
-from . import __version__, config, sources, targets
+from . import config
 from .docker import Docker
 from .util import Error, now, read, write
 
 
 class Runs:
-    def __init__(self, root, docker=None):
-        self.root = Path(root).expanduser().resolve()
+    def __init__(self, home, docker=None):
+        self.home = Path(home).expanduser().resolve()
         self.docker = docker or Docker()
+        self.private_root = self.home / "private"
+        self.index_path = self.home / "index.json"
 
-    def directory(self, ident):
-        if Path(ident).name != ident:
-            raise Error("Use a run ID, not a directory path")
-        directory = self.root / "runs" / ident
-        if not (directory / "run.json").is_file():
-            raise Error(f"Unknown run ID: {ident}")
-        return directory
+    def new(self, experiment_path, target, runs_dir=None, prompt=None, files=(), env_file=None, attach=False, timeout=600):
+        experiment = config.load(experiment_path, prompt=prompt, files=files)
+        target_path = Path(target).expanduser().resolve()
+        if not target_path.is_dir():
+            raise Error(f"Target is not a directory: {target_path}")
+        base = Path(runs_dir).expanduser().resolve() if runs_dir else experiment.directory / "runs"
+        if _inside(base, target_path):
+            raise Error(f"Run directory {base} is inside the target {target_path}")
+        secrets = config.resolve_secrets(experiment.secrets, env_file)
 
-    def records(self):
-        return [read(path) for path in sorted((self.root / "runs").glob("*/run.json"))]
+        created = not base.exists()
+        base.mkdir(parents=True, exist_ok=True)
+        if created and not (base / ".gitignore").exists():
+            (base / ".gitignore").write_text("*\n")
 
-    def active(self, target_id):
-        material = str(self.root / "targets" / target_id / "target")
-        for record in self.records():
-            target = record.get("target", {})
-            if target.get("id") != target_id and target.get("path") != material:
-                continue
-            if record["state"] in ("preparing", "starting", "resuming"):
-                return True
-            container = self.docker.inspect(record["container"])
-            if container and container["State"]["Running"]:
-                return True
-        return False
-
-    def save(self, directory, record, event=None):
-        if event:
-            record["events"].append({"event": event, "at": now()})
-        write(directory / "run.json", record)
-
-    def new(self, experiment, target=None, fetch=None, refetch=False, auth=None, timeout=600, *, prompt=None, agents=None):
-        if bool(target) == bool(fetch):
-            raise Error("new requires exactly one of --target or --fetch")
-        if refetch and not fetch:
-            raise Error("--refetch is only valid with new --fetch")
-        condition, prompt_content, agents_content = config.load(experiment, prompt=prompt, agents=agents)
-        credentials = config.auth(auth or self.root / "auth.json", condition)
-        environment = copy.deepcopy(condition.get("environment", {}))
-        experiment_directory = Path(experiment).expanduser().resolve().parent
-        for mount in environment.get("mounts", []):
-            source = Path(mount["source"]).expanduser()
-            mount["source"] = str((source if source.is_absolute() else experiment_directory / source).resolve())
-            if not Path(mount["source"]).exists():
-                raise Error(f"Extra mount source does not exist: {mount['source']}")
-        if target:
-            material = Path(target).expanduser().resolve()
-            if not material.is_dir():
-                raise Error(f"Target directory does not exist: {material}")
-        ident = uuid.uuid4().hex[:16]
-        directory = self.root / "runs" / ident
-        for name in ("input", "output/artifacts", "output/trajectory", "private"):
-            (directory / name).mkdir(parents=True, exist_ok=True)
-        os.chmod(directory, 0o700)
-        os.chmod(directory / "private", 0o700)
-        write(directory / "private/auth.json", credentials)
-        os.chmod(directory / "private/auth.json", 0o600)
-        write(directory / "input/experiment.json", condition)
-        (directory / "input/prompt.md").write_bytes(prompt_content)
-        record = {"schema": "vulnharness.run/v1", "core_version": __version__, "run_id": ident,
-                  "created_at": now(), "container": f"vulnharness-{ident}", "image": condition["image"],
-                  "experiment_dir": str(experiment_directory), "environment": environment,
-                  "state": "preparing", "events": []}
-        if agents_content is not None:
-            (directory / "input/AGENTS.md").write_bytes(agents_content)
-            record["agents"] = {"source": condition["agents_file"], "sha256": hashlib.sha256(agents_content).hexdigest()}
-        self.save(directory, record, "new")
-        try:
-            # The target lock covers registering/starting the consumer as well as preparation.
-            # This implements the requested refetch exclusion and shared preparation only.
-            if fetch:
-                fetch_path = Path(fetch).expanduser().resolve()
-                tid = targets.target_id(fetch_path)
-                with targets.lock(self.root / "targets" / tid / "consumers.lock"):
-                    tid, material, state, content = targets.prepare(self.root, fetch_path, refetch, self.active)
-                    record["target"] = {"type": "fetch", "id": tid, "path": str(material), "preparation": state}
-                    (directory / "input/fetch.sh").write_bytes(content)
-                    self.save(directory, record)
-                    self.start_new(directory, record, condition, timeout)
-            else:
-                record["target"] = {"type": "target", "path": str(material)}
-                self.save(directory, record)
-                self.start_new(directory, record, condition, timeout)
-        except Exception as exc:
-            record["state"] = "error"
-            record["error"] = str(exc)
-            self.save(directory, record, "startup_failed")
-            raise Error(f"{exc}\nRun retained: {ident}\n{directory}") from exc
-        return self.inspect(ident)
-
-    def start_new(self, directory, record, condition, timeout):
-        resolved = sources.skills(condition, directory / "input")
-        write(directory / "input/resolved.json", {"skills": resolved})
-        record["skills"] = resolved
-        image = self.docker.image(condition["image"])
-        record.update(image_id=image["Id"], image_digests=image.get("RepoDigests", []), image_labels=image.get("Config", {}).get("Labels", {}), state="starting")
-        self.save(directory, record)
-        self.docker.create(record, directory)
-        self.docker.call("start", record["container"])
-        self.docker.wait_ready(record, directory, timeout)
-        record["state"] = "running"
-        self.save(directory, record, "started")
-
-    def inspect(self, ident):
-        directory = self.directory(ident)
-        record = read(directory / "run.json")
-        container = self.docker.inspect(record["container"])
-        if container:
-            state = container["State"]
-            status = "running" if state["Running"] else "stopped"
-            record["container_state"] = state
-        else:
-            status = "removed" if record.get("image_id") else record["state"]
-        record["status"] = status
-        record["run_dir"] = str(directory)
-        status_file = directory / "output/status.json"
-        if status_file.exists():
-            record["harness"] = read(status_file)
-        mcp_file = directory / "output/mcp.json"
-        if mcp_file.exists():
-            record["mcp"] = read(mcp_file)
-        return record
-
-    def stop(self, ident, remove=False):
-        directory = self.directory(ident)
-        record = read(directory / "run.json")
-        container = self.docker.inspect(record["container"])
-        if container:
-            if container["State"]["Running"]:
-                self.docker.call("stop", "--time", "30", record["container"])
-            if remove:
-                self.docker.call("rm", record["container"])
-        record["state"] = "removed" if remove else "stopped"
-        self.save(directory, record, "down" if remove else "stop")
-        return self.inspect(ident)
-
-    def resume(self, ident, timeout=600):
-        directory = self.directory(ident)
-        record = read(directory / "run.json")
-        target = record.get("target", {})
-        if not Path(target.get("path", "")).is_dir():
-            raise Error("Original target directory is missing; restore it before resume (fetch is not rerun)")
-        if not record.get("image_id"):
-            raise Error("Run never reached container creation; start a new run")
-        target_lock = self.root / "targets" / target["id"] / "consumers.lock" if target.get("id") else directory / "resume.lock"
-        with targets.lock(target_lock):
-            container = self.docker.inspect(record["container"])
-            if container and container["State"]["Running"]:
-                current = self.inspect(ident)
-                if current.get("harness", {}).get("phase") == "error":
-                    raise Error("Harness startup failed and the container is still exiting; wait until the container stops, then retry resume")
-                return current
-            session = directory / "output/session.json"
-            if not session.exists():
-                raise Error("No saved native session identity; cannot resume as a new conversation")
-            record["state"] = "resuming"
-            self.save(directory, record, "resume_requested")
-            # serve chooses resume from this marker, not from session-file guessing.
-            write(directory / "input/launch.json", {"mode": "resume"})
-            status = directory / "output/status.json"
-            if status.exists():
-                status.unlink()
+        with self._locked_index() as index:
+            run_id = self._unique_id(base, experiment.directory.name, index)
+            run_dir = base / run_id
             try:
-                if not container:
-                    self.docker.create(record, directory)
-                self.docker.call("start", record["container"])
-                self.docker.wait_ready(record, directory, timeout)
-            except Exception as exc:
-                record.update(state="error", error=str(exc))
-                self.save(directory, record, "resume_failed")
+                config.freeze(experiment, run_dir / "input")
+            except Exception:
+                shutil.rmtree(run_dir, ignore_errors=True)
                 raise
-            record["state"] = "running"
-            record.pop("error", None)
-            self.save(directory, record, "resumed")
-        return self.inspect(ident)
+            (run_dir / "output" / "artifacts").mkdir(parents=True)
+            (run_dir / "output" / "trajectory").mkdir()
+            private = self._private(run_id)
+            self._write_env(private, secrets)
+            write(private / "launch.json", {"container_state": "fresh", "mode": "new"})
 
-    def export(self, ident, destination):
-        directory = self.directory(ident)
-        record = self.inspect(ident)
-        if record["status"] == "running":
-            from .docker import ENTRY
-            self.docker.call("exec", record["container"], ENTRY, "export")
-        destination = Path(destination).expanduser().resolve()
-        if destination.exists() and any(destination.iterdir()):
-            raise Error(f"Export destination must be empty: {destination}")
-        destination.mkdir(parents=True, exist_ok=True)
-        condition = read(directory / "input/experiment.json")
-        condition["prompt_file"] = "./prompt.md"
-        if record.get("agents"):
-            condition["agents_file"] = "./AGENTS.md"
-        write(destination / "condition.json", condition)
-        shutil.copyfile(directory / "input/prompt.md", destination / "prompt.md")
-        if record.get("agents"):
-            shutil.copyfile(directory / "input/AGENTS.md", destination / "AGENTS.md")
-        if (directory / "input/fetch.sh").exists():
-            shutil.copyfile(directory / "input/fetch.sh", destination / "fetch.sh")
-        record["exported_at"] = now()
-        record["resumed"] = any(event["event"] == "resumed" for event in record["events"])
-        session = directory / "output/session.json"
-        if session.exists():
-            record["session"] = read(session)
-        write(destination / "provenance.json", record)
-        policy_path = directory / "output/export-policy.json"
-        policy = read(policy_path) if policy_path.exists() else {}
-        stopped = record["status"] != "running"
-        snapshot_sqlite = None
-        if not stopped:
-            def snapshot_sqlite(source, snapshot):
-                self.docker.snapshot_sqlite(record["container"], directory / "output", source, snapshot)
-        self.archive(directory / "output/trajectory", destination / "trajectory.tar.gz", policy,
-                     stopped=stopped, snapshot_sqlite=snapshot_sqlite)
-        artifacts = directory / "output/artifacts"
-        if any(artifacts.iterdir()):
-            self.archive(artifacts, destination / "artifacts.tar.gz", stopped=stopped, snapshot_sqlite=snapshot_sqlite)
-        return str(destination)
+            record = {
+                "run_id": run_id,
+                "image": experiment.image,
+                "image_id": None,
+                "experiment_dir": str(experiment.directory),
+                "target": str(target_path),
+                "container": f"vulnharness-{run_id}",
+                "created_at": now(),
+                "error": None,
+                "events": [],
+            }
+            self._event(record, "created")
+            write(run_dir / "run.json", record)
+            index[run_id] = str(run_dir)
+            self._save_index(index)
 
-    @staticmethod
-    def archive(source, destination, policy=None, *, stopped=False, snapshot_sqlite=None):
-        sqlite_policy = (policy or {}).get("sqlite_omit_tables", {})
-        # Native SQLite trajectories commonly use WAL while the TUI is open.
-        # The backup API captures committed messages in one consistent database.
-        databases = {}
-        for path in source.rglob("*"):
-            if path.is_file() and not path.is_symlink():
-                with path.open("rb") as stream:
-                    if stream.read(16) == b"SQLite format 3\x00":
-                        databases[str(path.relative_to(source))] = path
-        def keep(info):
-            if set(Path(info.name).parts) & {"private", "auth.json", "mcp-auth.json"}:
-                return None
-            if info.name in databases or any(info.name == name + suffix for name in databases for suffix in ("-wal", "-shm", "-journal")):
-                return None
-            return info
-        # Live snapshots must be inside the output mount so the container can
-        # write them. They stay outside the trajectory/artifact trees being packed.
-        with tarfile.open(destination, "w:gz", dereference=False) as archive, \
-             tempfile.TemporaryDirectory(dir=source.parent if snapshot_sqlite else None) as temporary:
-            for path in sorted(source.iterdir()):
-                archive.add(path, arcname=path.name, filter=keep)
-            for index, (relative, path) in enumerate(databases.items()):
-                if set(Path(relative).parts) & {"private", "auth.json", "mcp-auth.json"}:
-                    continue
-                snapshot = Path(temporary) / f"{index}.db"
-                try:
-                    if snapshot_sqlite:
-                        snapshot_sqlite(path, snapshot)
-                    else:
-                        original_path = path
-                        if stopped:
-                            # Stopped/removed containers have no live writer. Copy
-                            # the database and journals to recover WAL in a writable
-                            # directory; SQLite rebuilds SHM from the committed WAL.
-                            original_path = Path(temporary) / f"{index}-source.db"
-                            shutil.copyfile(path, original_path)
-                            for suffix in ("-wal", "-journal"):
-                                sidecar = Path(str(path) + suffix)
-                                if sidecar.exists():
-                                    shutil.copyfile(sidecar, Path(str(original_path) + suffix))
-                        mode = "rw" if stopped else "ro"
-                        with closing(sqlite3.connect(original_path.as_uri() + f"?mode={mode}", uri=True)) as original, \
-                             closing(sqlite3.connect(snapshot)) as backup:
-                            original.backup(backup)
-                    with closing(sqlite3.connect(snapshot)) as backup:
-                        backup.execute("PRAGMA journal_mode=DELETE")
-                        # The image declares credential tables in its native database;
-                        # Core remains independent of Harness-specific schemas.
-                        backup.execute("PRAGMA foreign_keys=OFF")
-                        tables = {row[0] for row in backup.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-                        for table in sqlite_policy.get(relative, []):
-                            if table in tables:
-                                backup.execute('DELETE FROM "' + table.replace('"', '""') + '"')
-                        backup.commit()
-                        backup.execute("VACUUM")
-                except (sqlite3.Error, Error) as exc:
-                    raise Error(f"Cannot export SQLite database {path}: {exc}") from exc
-                archive.add(snapshot, arcname=relative)
+        try:
+            image = self.docker.image(experiment.image)
+            record["image_id"] = image["Id"]
+            self._event(record, "image", image_id=image["Id"])
+            write(run_dir / "run.json", record)
+            spec = read(run_dir / "input" / "experiment.json")
+            self.docker.create(record, run_dir, private, spec)
+            self.docker.start(record["container"])
+            self.docker.wait_ready(run_dir, record["container"], timeout)
+        except (Error, OSError) as exc:
+            record["error"] = str(exc)
+            self._event(record, "failed", error=str(exc))
+            write(run_dir / "run.json", record)
+            raise Error(
+                f"Run {run_id} failed: {exc}\n"
+                f"Run directory: {run_dir}\n"
+                f"Container logs: docker logs {record['container']}"
+            ) from exc
+        self._event(record, "started")
+        write(run_dir / "run.json", record)
+        if attach:
+            self.docker.attach(record["container"])
+        return self.inspect(run_id)
+
+    def list(self, all=False, runs_dir=None):
+        directory = Path(runs_dir).expanduser().resolve() if runs_dir else None
+        rows = []
+        for run_id, path in self._index().items():
+            run_dir = Path(path)
+            if directory is not None and run_dir.parent != directory:
+                continue
+            if not (run_dir / "run.json").is_file():
+                continue
+            info = self.inspect(run_id)
+            if not all and info["status"] not in ("running", "shell"):
+                continue
+            rows.append(info)
+        rows.sort(key=lambda row: row.get("created_at") or "", reverse=True)
+        return rows
+
+    def inspect(self, run_id):
+        run_dir = self._lookup(run_id)
+        record = read(run_dir / "run.json")
+        container = self.docker.inspect(record["container"])
+        status = self._status(run_dir)
+        info = dict(record)
+        info["run_dir"] = str(run_dir)
+        info["status"] = self._state(record, container, status)
+        info["container_state"] = None if container is None else {
+            "id": container["Id"],
+            "running": container["State"]["Running"],
+            "started_at": container["State"].get("StartedAt"),
+            "exit_code": container["State"].get("ExitCode"),
+            "ports": _published_ports(container),
+        }
+        info["output"] = {"status": status or None, "session": self._session(run_dir)}
+        return info
+
+    def attach(self, run_id):
+        run_dir = self._lookup(run_id)
+        record = read(run_dir / "run.json")
+        container = self.docker.inspect(record["container"])
+        if container is None or not container["State"]["Running"]:
+            raise Error(f"Run {run_id} is not running; use resume first")
+        self.docker.attach(record["container"])
+
+    def stop(self, run_id):
+        run_dir = self._lookup(run_id)
+        record = read(run_dir / "run.json")
+        if self.docker.inspect(record["container"]) is not None:
+            self.docker.stop(record["container"])
+            self._event(record, "stopped")
+            write(run_dir / "run.json", record)
+        return self.inspect(run_id)
+
+    def down(self, run_id):
+        run_dir = self._lookup(run_id)
+        record = read(run_dir / "run.json")
+        self._stop(record["container"])
+        self.docker.remove(record["container"])
+        self._event(record, "down")
+        write(run_dir / "run.json", record)
+        return self.inspect(run_id)
+
+    def resume(self, run_id, env_file=None, attach=False, timeout=600):
+        run_dir = self._lookup(run_id)
+        record = read(run_dir / "run.json")
+        status = self._status(run_dir)
+        if status.get("phase") == "error":
+            raise Error(
+                f"Run {run_id} failed during initialization and cannot be resumed: {status.get('error')}"
+            )
+        session = self._session(run_dir)
+        if not session or not isinstance(session.get("id"), str) or not session["id"]:
+            raise Error(f"Run {run_id} has no valid session; start a new run instead")
+        private = self._private(run_id)
+        if env_file is not None:
+            spec = read(run_dir / "input" / "experiment.json")
+            self._write_env(private, config.resolve_secrets(spec.get("secrets", []), env_file))
+
+        container = self.docker.inspect(record["container"])
+        if container is not None and container["State"]["Running"]:
+            if status.get("phase") != "shell":
+                if attach:
+                    self.docker.attach(record["container"])
+                return self.inspect(run_id)
+            self.docker.stop(record["container"])
+            container = self.docker.inspect(record["container"])
+
+        state = "reused" if container is not None else "fresh"
+        write(private / "launch.json", {"container_state": state, "mode": "resume"})
+        (run_dir / "output" / "status.json").unlink(missing_ok=True)
+        try:
+            if state == "fresh":
+                spec = read(run_dir / "input" / "experiment.json")
+                self.docker.create(record, run_dir, private, spec)
+            self.docker.start(record["container"])
+            self.docker.wait_ready(run_dir, record["container"], timeout)
+        except (Error, OSError) as exc:
+            record["error"] = str(exc)
+            self._event(record, "failed", error=str(exc))
+            write(run_dir / "run.json", record)
+            raise Error(
+                f"Run {run_id} failed to resume: {exc}\n"
+                f"Run directory: {run_dir}\n"
+                f"Container logs: docker logs {record['container']}"
+            ) from exc
+        record["error"] = None
+        self._event(record, "resumed", container_state=state)
+        write(run_dir / "run.json", record)
+        if attach:
+            self.docker.attach(record["container"])
+        return self.inspect(run_id)
+
+    def rm(self, run_ids=(), runs_dir=None):
+        if runs_dir is not None and run_ids:
+            raise Error("Give run IDs or --runs-dir, not both")
+        if runs_dir is None and not run_ids:
+            raise Error("Give at least one run ID or --runs-dir")
+        with self._locked_index() as index:
+            if runs_dir is not None:
+                directory = Path(runs_dir).expanduser().resolve()
+                run_ids = [run_id for run_id, path in index.items() if Path(path).parent == directory]
+            removed = []
+            targets = []
+            for run_id in run_ids:
+                path = index.get(run_id)
+                if path is None:
+                    raise Error(f"Unknown run: {run_id}")
+                targets.append((run_id, Path(path)))
+            for run_id, run_dir in targets:
+                metadata = run_dir / "run.json"
+                if metadata.is_file():
+                    name = read(metadata)["container"]
+                else:
+                    name = f"vulnharness-{run_id}"
+                    container = self.docker.inspect(name) or {}
+                    labels = container.get("Config", {}).get("Labels") or {}
+                    if "State" not in container or labels.get("io.vulnharness.run") != run_id:
+                        name = None
+                if name is not None:
+                    self._stop(name)
+                    self.docker.remove(name)
+                _remove_tree(run_dir)
+                shutil.rmtree(self.private_root / run_id, ignore_errors=True)
+                del index[run_id]
+                self._save_index(index)
+                removed.append(run_id)
+        return removed
+
+    def _stop(self, name):
+        container = self.docker.inspect(name)
+        if container is not None and container["State"]["Running"]:
+            self.docker.stop(name)
+
+    def _unique_id(self, base, name, index):
+        taken = set(index)
+        if base.is_dir():
+            taken |= {path.name for path in base.iterdir() if path.is_dir()}
+        cleaned = "".join(character if character.isalnum() or character in "-_." else "-" for character in name).strip("-._") or "run"
+        while True:
+            candidate = f"{cleaned}-{token_hex(2)}"
+            if candidate not in taken:
+                return candidate
+
+    def _state(self, record, container, status):
+        if status.get("phase") == "error":
+            return "error"
+        if container is not None and container["State"]["Running"]:
+            return "shell" if status.get("phase") == "shell" else "running"
+        if container is not None:
+            return "stopped"
+        return "error" if record.get("error") else "down"
+
+    def _lookup(self, run_id):
+        path = self._index().get(run_id)
+        if path is None:
+            raise Error(f"Unknown run: {run_id}")
+        run_dir = Path(path)
+        if not (run_dir / "run.json").is_file():
+            raise Error(f"Run {run_id} is missing its run directory: {run_dir}")
+        return run_dir
+
+    def _index(self):
+        if not self.index_path.is_file():
+            return {}
+        index = read(self.index_path)
+        if not isinstance(index, dict) or not all(isinstance(value, str) for value in index.values()):
+            raise Error(f"Corrupt run index: {self.index_path}")
+        return index
+
+    @contextmanager
+    def _locked_index(self):
+        self.home.mkdir(parents=True, exist_ok=True)
+        with (self.home / "index.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            yield self._index()
+
+    def _save_index(self, index):
+        write(self.index_path, index)
+
+    def _status(self, run_dir):
+        path = Path(run_dir) / "output" / "status.json"
+        return read(path) if path.is_file() else {}
+
+    def _session(self, run_dir):
+        path = Path(run_dir) / "output" / "session.json"
+        return read(path) if path.is_file() else None
+
+    def _private(self, run_id):
+        self.private_root.mkdir(parents=True, exist_ok=True)
+        os.chmod(self.private_root, 0o700)
+        path = self.private_root / run_id
+        path.mkdir(exist_ok=True)
+        os.chmod(path, 0o700)
+        return path
+
+    def _write_env(self, private, values):
+        path = Path(private) / "env.json"
+        write(path, values)
+        os.chmod(path, 0o600)
+
+    def _event(self, record, action, **extra):
+        record["events"].append({"at": now(), "event": action, **extra})
+
+
+def _published_ports(container):
+    ports = (container.get("NetworkSettings") or {}).get("Ports") or {}
+    result = {}
+    for port, bindings in ports.items():
+        addresses = []
+        for binding in bindings or []:
+            ip, host_port = binding["HostIp"], binding["HostPort"]
+            if host_port:
+                ip = f"[{ip}]" if ":" in ip else ip
+                addresses.append(f"{ip}:{host_port}")
+        if addresses:
+            result[port] = addresses
+    return result
+
+
+def duration_since(timestamp, current):
+    value = timestamp.replace("Z", "+00:00")
+    if "." in value:
+        head, _, tail = value.partition(".")
+        digits = ""
+        while tail and tail[0].isdigit():
+            digits += tail[0]
+            tail = tail[1:]
+        value = f"{head}.{digits[:6]}{tail}"
+    seconds = int((current - datetime.fromisoformat(value)).total_seconds())
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute"), (1, "second")):
+        if seconds >= size:
+            count = seconds // size
+            return f"{count} {unit}{'s' if count != 1 else ''}"
+    return "Less than a second"
+
+
+def _inside(path, parent):
+    return path == parent or parent in path.parents
+
+
+def _remove_tree(path):
+    path = Path(path)
+    for _ in range(20):
+        shutil.rmtree(path, ignore_errors=True)
+        if not path.exists():
+            return
+        time.sleep(0.1)
+    raise Error(f"Cannot remove run directory: {path}")

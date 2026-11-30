@@ -2,6 +2,7 @@ import json
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 
 class Error(Exception):
@@ -22,9 +23,14 @@ def read(path):
 def write(path, value):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    temp = path.with_suffix(path.suffix + ".tmp")
-    temp.write_text(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
-    temp.replace(path)
+    temp = NamedTemporaryFile(mode="w", dir=path.parent, prefix=f".{path.name}.", suffix=".tmp", delete=False)
+    temp_path = Path(temp.name)
+    try:
+        with temp:
+            temp.write(json.dumps(value, indent=2, ensure_ascii=False) + "\n")
+        temp_path.replace(path)
+    finally:
+        temp_path.unlink(missing_ok=True)
 
 
 def execute(args, **kwargs):

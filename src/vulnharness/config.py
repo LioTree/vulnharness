@@ -1,103 +1,384 @@
-import copy
+"""Read, validate and freeze the experiment definition."""
+
+import json
+import os
+import posixpath
 import re
+import shutil
+from dataclasses import dataclass
 from pathlib import Path
 
-from .util import Error, read
+from .util import Error, read, write
+
+FIELDS = (
+    "image",
+    "prompt_file",
+    "config",
+    "files",
+    "mounts",
+    "setup_script",
+    "env",
+    "secrets",
+    "docker_args",
+)
+RESERVED_TARGETS = ("/workspace/target", "/workspace/artifacts", "/vh")
+DEFAULT_ENV_FILE = "~/.vulnharness/.env"
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 
 
-def require(condition, message):
-    if not condition:
-        raise Error(message)
+@dataclass(frozen=True)
+class File:
+    source: Path
+    target: str
 
 
-def source(value, label):
-    require(isinstance(value, dict), f"{label}.source must be an object")
-    if value.get("type") == "npm":
-        require(bool(value.get("package")), f"{label}: npm package is required")
-        require(bool(re.fullmatch(r"\d+\.\d+\.\d+(?:-[\w.-]+)?(?:\+[\w.-]+)?", value.get("version", ""))),
-                f"{label}: npm version must be exact (for example 1.0.0)")
-    elif value.get("type") == "git":
-        require(bool(value.get("url")), f"{label}: Git URL is required")
-        require(bool(re.fullmatch(r"[a-fA-F0-9]{40}", value.get("commit", ""))),
-                f"{label}: Git commit must be a full 40-character commit")
-    else:
-        raise Error(f"{label}: source.type must be npm or git")
+@dataclass(frozen=True)
+class Mount:
+    source: Path
+    target: str
+    read_only: bool
 
 
-def inside_path(value, label):
-    require(isinstance(value, str) and not Path(value).is_absolute() and ".." not in Path(value).parts,
-            f"{label} must be a relative path inside the source")
+@dataclass(frozen=True)
+class Experiment:
+    path: Path
+    directory: Path
+    image: str
+    prompt_file: Path
+    config: Path | None
+    files: tuple[File, ...]
+    mounts: tuple[Mount, ...]
+    setup_script: Path | None
+    env: dict
+    secrets: tuple[str, ...]
+    docker_args: tuple[str, ...]
 
 
-def load(path, *, prompt=None, agents=None):
+def load(path, prompt=None, files=()):
+    """Parse and validate an experiment file; ``prompt`` and ``files`` are CLI overrides."""
     path = Path(path).expanduser().resolve()
-    config = read(path)
-    require(config.get("schema") == "vulnharness.experiment-file/v1", "Expected schema vulnharness.experiment-file/v1")
-    require(bool(config.get("image")), "image is required")
-    models = config.get("models", {})
-    require(isinstance(models, dict) and isinstance(models.get("main"), dict), "models.main is required")
-    roles = models.get("roles", {})
-    require(not set(roles) - {"subagent"}, "Only models.roles.subagent is supported")
-    providers = config.get("providers", {})
-    for name, provider in providers.items():
-        require(bool(re.fullmatch(r"[A-Za-z0-9_-]+", name)), f"Invalid provider name: {name}")
-        require(provider.get("wire") in ("responses", "chat_completions", "generate_content"),
-                f"providers.{name}.wire must be responses, chat_completions, or generate_content")
-        require(bool(provider.get("base_url")), f"providers.{name}.base_url is required")
-    for role, model in [("main", models["main"]), *roles.items()]:
-        require(bool(model.get("model")), f"models.{role}.model is required")
-        if "effort" in model:
-            require(model["effort"] in ("off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"), f"Invalid effort for {role}")
-        capacity = model.get("capacity", {})
-        if "context_tokens" in capacity:
-            require(type(capacity["context_tokens"]) is int and capacity["context_tokens"] > 0, f"Invalid context_tokens for {role}")
-    inputs = {}
-    for field, override in (("prompt_file", prompt), ("agents_file", agents)):
-        value = override if override is not None else config.get(field)
-        if field == "agents_file" and value is None:
+    data = read(path)
+    if not isinstance(data, dict):
+        raise Error(f"{path} must contain a JSON object")
+    unknown = [key for key in data if key not in FIELDS]
+    if unknown:
+        raise Error(f"Unknown experiment field(s): {', '.join(unknown)}")
+    base = path.parent
+
+    image = _text(data.get("image"), "image")
+    _check_tag(image)
+
+    if prompt is not None:
+        prompt_file = Path(prompt).expanduser().resolve()
+    elif "prompt_file" in data:
+        prompt_file = _source(base, data["prompt_file"], "prompt_file")
+    else:
+        raise Error("prompt_file is required unless --prompt is given")
+    _require_file(prompt_file, "prompt")
+
+    config = None
+    if "config" in data:
+        config = _source(base, data["config"], "config")
+
+    entries = []
+    positions = {}
+    for index, item in enumerate(_list(data.get("files", []), "files")):
+        _keys(item, ("source", "target"), f"files[{index}]")
+        entry = File(
+            _source(base, item["source"], f"files[{index}].source"),
+            _target(item["target"], f"files[{index}].target"),
+        )
+        if entry.target in positions:
+            raise Error(f"Duplicate files target: {entry.target}")
+        positions[entry.target] = len(entries)
+        entries.append(entry)
+    for value in files:
+        source, target = _file_override(value)
+        entry = File(source, target)
+        if entry.target in positions:
+            entries[positions[entry.target]] = entry
+        else:
+            positions[entry.target] = len(entries)
+            entries.append(entry)
+
+    mounts = []
+    for index, item in enumerate(_list(data.get("mounts", []), "mounts")):
+        _keys(item, ("source", "target", "read_only"), f"mounts[{index}]")
+        read_only = item.get("read_only", True)
+        if not isinstance(read_only, bool):
+            raise Error(f"mounts[{index}].read_only must be a boolean")
+        mounts.append(
+            Mount(
+                _source(base, item["source"], f"mounts[{index}].source"),
+                _target(item["target"], f"mounts[{index}].target"),
+                read_only,
+            )
+        )
+
+    setup_script = None
+    if "setup_script" in data:
+        setup_script = _source(base, data["setup_script"], "setup_script")
+        _require_file(setup_script, "setup_script")
+
+    env = {}
+    for key, value in _mapping(data.get("env", {}), "env").items():
+        _env_name(key, "env")
+        if not isinstance(value, str):
+            raise Error(f"env.{key} must be a string")
+        env[key] = value
+
+    secrets = tuple(_list(data.get("secrets", []), "secrets"))
+    for index, mapping in enumerate(secrets):
+        _secret_names(mapping, f"secrets[{index}]")
+
+    docker_args = _docker_args(data.get("docker_args", []))
+
+    _check_conflicts([entry.target for entry in entries], [mount.target for mount in mounts])
+    return Experiment(
+        path=path,
+        directory=base,
+        image=image,
+        prompt_file=prompt_file,
+        config=config,
+        files=tuple(entries),
+        mounts=tuple(mounts),
+        setup_script=setup_script,
+        env=env,
+        secrets=secrets,
+        docker_args=docker_args,
+    )
+
+
+def freeze(experiment, directory):
+    """Write an immutable input snapshot into ``directory``."""
+    directory = Path(directory)
+    if directory.exists():
+        raise Error(f"Input snapshot already exists: {directory}")
+    directory.mkdir(parents=True)
+    shutil.copy2(experiment.prompt_file, directory / "prompt.md")
+
+    frozen = {"image": experiment.image, "prompt_file": "./prompt.md"}
+    if experiment.config is not None:
+        native = directory / "native"
+        if experiment.config.is_dir():
+            _copy(experiment.config, native)
+            _make_writable(native)
+            frozen["config"] = "./native"
+        else:
+            _copy(experiment.config, native / experiment.config.name)
+            _make_writable(native / experiment.config.name)
+            frozen["config"] = f"./native/{experiment.config.name}"
+
+    if experiment.files:
+        frozen["files"] = []
+        for index, entry in enumerate(experiment.files):
+            _copy(entry.source, directory / "files" / str(index))
+            _make_writable(directory / "files" / str(index))
+            frozen["files"].append({"source": f"./files/{index}", "target": entry.target})
+
+    if experiment.mounts:
+        frozen["mounts"] = [
+            {"source": str(mount.source), "target": mount.target, "read_only": mount.read_only}
+            for mount in experiment.mounts
+        ]
+    if experiment.setup_script is not None:
+        shutil.copy2(experiment.setup_script, directory / "setup.sh")
+        frozen["setup_script"] = "./setup.sh"
+    if experiment.env:
+        frozen["env"] = experiment.env
+    if experiment.secrets:
+        frozen["secrets"] = list(experiment.secrets)
+    if experiment.docker_args:
+        frozen["docker_args"] = list(experiment.docker_args)
+    write(directory / "experiment.json", frozen)
+    return frozen
+
+
+def resolve_secrets(mappings, env_file=None):
+    """Resolve declared secret mappings against a dotenv file."""
+    if not mappings:
+        return {}
+    path = Path(env_file or DEFAULT_ENV_FILE).expanduser().resolve()
+    values = {}
+    try:
+        text = path.read_text()
+    except OSError as exc:
+        raise Error(f"Cannot read credential file {path}: {exc.strerror}") from exc
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
             continue
-        require(isinstance(value, (str, Path)) and bool(str(value)), f"{field} is required")
-        selected = Path(value).expanduser()
-        selected = (selected if override is not None else path.parent / selected).resolve()
-        require(selected.is_file(), f"{field} not found: {selected}")
-        config[field] = str(selected)
-        inputs[field] = selected.read_bytes()
-    for index, skill in enumerate(config.get("skills", [])):
-        source(skill.get("source"), f"skills[{index}]")
-        inside_path(skill.get("path", "."), f"skills[{index}].path")
-    names = set()
-    for server in config.get("mcp", {}).get("servers", []):
-        name = server.get("name", "")
-        require(bool(re.fullmatch(r"[A-Za-z0-9_-]+", name)), f"Invalid MCP server name: {name}")
-        require(name.replace("-", "_") not in names, f"Duplicate MCP server name: {name}")
-        names.add(name.replace("-", "_"))
-        source(server.get("source"), f"mcp.{name}")
-        if server["source"]["type"] == "git":
-            inside_path(server["source"].get("entry", "."), f"mcp.{name}.source.entry")
-            require(bool(server.get("command")), f"mcp.{name}.command is required for Git sources")
-        for stage in ("prepare", "check"):
-            for command in server.get(stage, []):
-                require(isinstance(command, list) and bool(command) and all(isinstance(x, str) for x in command),
-                        f"mcp.{name}.{stage} must be a list of argv arrays")
-    environment = config.get("environment", {})
-    for mount in environment.get("mounts", []):
-        require(isinstance(mount, dict) and bool(mount.get("source")) and bool(mount.get("target")), "environment.mounts requires source and target")
-        target = Path(mount["target"])
-        require(target.is_absolute(), "Extra mount target must be absolute")
-        reserved = [Path("/workspace/target"), Path("/workspace/artifacts"), Path("/workspace/AGENTS.md"), Path("/vh")]
-        require(all(target != x and target not in x.parents and x not in target.parents for x in reserved),
-                f"Extra mount overlaps a managed path: {target}")
-    return copy.deepcopy(config), inputs["prompt_file"], inputs.get("agents_file")
+        if line.startswith("export "):
+            line = line[len("export "):].lstrip()
+        key, separator, value = line.partition("=")
+        if not separator:
+            raise Error(f"{path}:{number}: expected KEY=VALUE")
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        values[key] = value
+    resolved = {}
+    for mapping in mappings:
+        destination, source = _secret_names(mapping, "secret")
+        if source not in values:
+            raise Error(f"Secret {source!r} is not defined in {path}")
+        if destination in resolved:
+            raise Error(f"Duplicate secret variable: {destination}")
+        resolved[destination] = values[source]
+    return resolved
 
 
-def auth(path, config):
-    # Never read historical user Harness configuration or migrate credentials implicitly.
-    value = read(path)
-    require(value.get("schema") == "vulnharness.auth/v1", f"{path}: expected vulnharness.auth/v1; supply an auth/v1 file with --auth")
-    providers = value.get("providers", {})
-    selected = {}
-    for name in config.get("providers", {}):
-        item = providers.get(name)
-        require(isinstance(item, dict) and item.get("type") == "api_key" and bool(item.get("key")), f"Missing auth/v1 API key for provider {name}")
-        selected[name] = {"type": "api_key", "key": item["key"]}
-    return {"schema": "vulnharness.auth/v1", "providers": selected}
+def container_path(value):
+    if not isinstance(value, str) or not value.startswith("/"):
+        raise Error(f"Container target must be an absolute path: {value!r}")
+    return posixpath.normpath(value)
+
+
+def _text(value, field):
+    if not isinstance(value, str) or not value:
+        raise Error(f"{field} must be a non-empty string")
+    return value
+
+
+def _check_tag(image):
+    name = image.rsplit("/", 1)[-1]
+    if "@" not in name and (":" not in name or name.endswith(":")):
+        raise Error(f"image must carry an explicit tag: {image!r}")
+
+
+def _source(base, value, field):
+    if not isinstance(value, str) or not value:
+        raise Error(f"{field} must be a non-empty path string")
+    path = Path(value).expanduser()
+    if not path.is_absolute():
+        path = base / path
+    try:
+        path = path.resolve()
+    except OSError as exc:
+        raise Error(f"Cannot resolve {field} {value!r}: {exc}") from exc
+    if not path.exists():
+        raise Error(f"{field} does not exist: {path}")
+    return path
+
+
+def _file_override(value):
+    if not isinstance(value, str):
+        raise Error("--file expects <source>:<target>")
+    source, separator, target = value.rpartition(":/")
+    if not separator:
+        raise Error(f"--file expects <source>:<absolute-target>: {value!r}")
+    path = Path(source).expanduser()
+    if not path.is_absolute():
+        path = Path.cwd() / path
+    path = path.resolve()
+    if not path.exists():
+        raise Error(f"--file source does not exist: {path}")
+    return path, _target("/" + target, "--file target")
+
+
+def _target(value, field):
+    target = container_path(value)
+    if target == "/":
+        raise Error(f"{field} cannot be the container root")
+    return target
+
+
+def _require_file(path, field):
+    if not path.is_file():
+        raise Error(f"{field} must be a file: {path}")
+
+
+def _list(value, field):
+    if not isinstance(value, list):
+        raise Error(f"{field} must be a list")
+    return value
+
+
+def _mapping(value, field):
+    if not isinstance(value, dict):
+        raise Error(f"{field} must be an object")
+    return value
+
+
+def _keys(item, allowed, field):
+    if not isinstance(item, dict):
+        raise Error(f"{field} must be an object")
+    unknown = [key for key in item if key not in allowed]
+    if unknown:
+        raise Error(f"Unknown field(s) in {field}: {', '.join(unknown)}")
+
+
+def _env_name(value, field):
+    if not isinstance(value, str) or not ENV_NAME.match(value):
+        raise Error(f"Invalid environment variable name in {field}: {value!r}")
+
+
+def _secret_names(mapping, field):
+    if not isinstance(mapping, str) or not mapping:
+        raise Error(f"{field} must be a string")
+    destination, separator, source = mapping.partition("=")
+    if not separator:
+        source = destination
+    _env_name(destination, field)
+    _env_name(source, field)
+    return destination, source
+
+
+def _docker_args(value):
+    args = tuple(
+        _text(arg, f"docker_args[{index}]")
+        for index, arg in enumerate(_list(value, "docker_args"))
+    )
+    for index, arg in enumerate(args):
+        flag = arg.partition("=")[0]
+        if flag in ("--name", "--entrypoint", "--rm"):
+            raise Error(f"docker_args[{index}]: {flag} is reserved by VulnHarness")
+
+        label_flag = re.fullmatch(r"(?:--label(?==|$)|-[iPtq]*l)(.*)", arg)
+        if not label_flag:
+            continue
+        label = label_flag[1].removeprefix("=")
+        if not label_flag[1] and index + 1 < len(args):
+            label = args[index + 1]
+        if label.partition("=")[0] == "io.vulnharness.run":
+            raise Error(f"docker_args[{index}]: label io.vulnharness.run is reserved by VulnHarness")
+    return args
+
+
+def _check_conflicts(files, mounts):
+    targets = files + mounts
+    for target in targets:
+        for reserved in RESERVED_TARGETS:
+            if _overlap(target, reserved):
+                raise Error(f"Target path overlaps a reserved path ({reserved}): {target}")
+    for index, target in enumerate(targets):
+        for other in targets[index + 1:]:
+            if _overlap(target, other):
+                raise Error(f"Target paths overlap: {target} and {other}")
+
+
+def _overlap(left, right):
+    return left == right or left.startswith(right.rstrip("/") + "/") or right.startswith(left.rstrip("/") + "/")
+
+
+def _copy(source, destination):
+    destination = Path(destination)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    if source.is_dir():
+        shutil.copytree(source, destination, dirs_exist_ok=True)
+    else:
+        shutil.copy2(source, destination)
+
+
+def _make_writable(path):
+    path = Path(path)
+    if not path.is_dir():
+        os.chmod(path, path.stat().st_mode | 0o600)
+        return
+    for current, directories, names in os.walk(path):
+        os.chmod(current, os.stat(current).st_mode | 0o700)
+        for name in names:
+            child = Path(current) / name
+            if not child.is_symlink():
+                os.chmod(child, os.stat(child).st_mode | 0o600)

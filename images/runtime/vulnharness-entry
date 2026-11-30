@@ -1,0 +1,2 @@
+#!/bin/sh
+exec tini -- python3 /opt/vulnharness/runtime/entry.py "$@"
