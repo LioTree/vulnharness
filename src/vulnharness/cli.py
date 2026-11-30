@@ -1,38 +1,30 @@
 import argparse
 import json
 import os
-import subprocess
 import sys
 from datetime import datetime, timezone
-from pathlib import Path
 
-from .docker import ENTRY
-from .runs import Runs
+from .runs import Runs, duration_since
 from .util import Error
 
 
-def duration_since(timestamp, now):
-    seconds = int((now - datetime.fromisoformat(timestamp)).total_seconds())
-    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute"), (1, "second")):
-        if seconds >= size:
-            count = seconds // size
-            return f"{count} {unit}{'s' if count != 1 else ''}"
-    return "Less than a second"
+def status_text(row, current):
+    state = row["status"]
+    if state in ("running", "shell"):
+        started = (row.get("container_state") or {}).get("started_at")
+        text = f"Up {duration_since(started, current)}" if started else "Up"
+        return f"{text} (shell)" if state == "shell" else text
+    return {"stopped": "Stopped", "down": "Down", "error": "Error"}.get(state, state.capitalize())
 
 
 def print_runs(records):
-    now = datetime.now(timezone.utc)
-    rows = [("RUN ID", "IMAGE", "EXPERIMENT", "CREATED", "STATUS")]
-    for record in records:
-        experiment_dir = record.get("experiment_dir")
-        experiment = (Path(experiment_dir).name or experiment_dir) if experiment_dir else "-"
-        created_at = record.get("created_at")
-        created = f"{duration_since(created_at, now)} ago" if created_at else "-"
-        status = record["status"].capitalize()
-        if record["status"] == "running":
-            started_at = record["container_state"].get("StartedAt")
-            status = f"Up {duration_since(started_at, now)}" if started_at else "Up"
-        rows.append((record["run_id"], record["image"], experiment, created, status))
+    current = datetime.now(timezone.utc)
+    rows = [("RUN ID", "IMAGE", "CREATED", "STATUS", "RUN DIRECTORY")]
+    rows += [
+        (row["run_id"], row["image"], f"{duration_since(row['created_at'], current)} ago",
+         status_text(row, current), row["run_dir"])
+        for row in records
+    ]
     widths = [max(map(len, column)) for column in zip(*rows)]
     for row in rows:
         print("  ".join(cell.ljust(width) for cell, width in zip(row, widths)).rstrip())
@@ -40,61 +32,86 @@ def print_runs(records):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="vulnharness")
-    parser.add_argument("--home", default=os.environ.get("VULNHARNESS_HOME", "~/.vulnharness"), help="Experiment data and auth directory")
+    parser.add_argument(
+        "--home",
+        default=os.environ.get("VULNHARNESS_HOME", "~/.vulnharness"),
+        help="Run index and credential directory",
+    )
     sub = parser.add_subparsers(dest="action", required=True)
-    new = sub.add_parser("new")
+
+    new = sub.add_parser("new", help="Freeze inputs and start a run")
     new.add_argument("--experiment", required=True)
-    material = new.add_mutually_exclusive_group(required=True)
-    material.add_argument("--target")
-    material.add_argument("--fetch")
+    new.add_argument("--target", required=True)
+    new.add_argument("--runs-dir")
     new.add_argument("--prompt", help="Initial prompt file (overrides prompt_file)")
-    new.add_argument("--agents", help="AGENTS.md file (overrides agents_file)")
-    new.add_argument("--refetch", action="store_true")
-    new.add_argument("--auth", help="Explicit auth/v1 file (default HOME/auth.json)")
-    new.add_argument("--timeout", type=float, default=600, help="Startup wait in seconds; a timeout retains the container")
-    ls = sub.add_parser("ls")
+    new.add_argument("--file", action="append", default=[], metavar="SOURCE:TARGET")
+    new.add_argument("--env-file")
+    new.add_argument("--attach", action="store_true")
+    new.add_argument("--timeout", type=float, default=600, help="Startup wait in seconds")
+
+    ls = sub.add_parser("ls", help="List runs")
     ls.add_argument("-a", "--all", action="store_true", help="Show all runs (default: running only)")
+    ls.add_argument("--runs-dir")
     ls.add_argument("--json", action="store_true")
-    for name in ("inspect", "attach", "stop", "down", "resume", "export"):
-        command = sub.add_parser(name)
+
+    for name, help_text in (
+        ("inspect", "Show run metadata and container state"),
+        ("attach", "Attach to the run terminal (detach with Ctrl-] d)"),
+        ("stop", "Stop the container but keep it for resume"),
+        ("down", "Remove the container and keep inputs and outputs"),
+    ):
+        command = sub.add_parser(name, help=help_text)
         command.add_argument("run_id")
-        if name == "resume":
-            command.add_argument("--timeout", type=float, default=600)
-        if name == "export":
-            command.add_argument("--output", required=True)
+
+    resume = sub.add_parser("resume", help="Start the container and continue the session")
+    resume.add_argument("run_id")
+    resume.add_argument("--env-file")
+    resume.add_argument("--attach", action="store_true")
+    resume.add_argument("--timeout", type=float, default=600)
+
+    rm = sub.add_parser("rm", help="Remove runs, containers and private state")
+    rm.add_argument("run_ids", nargs="*")
+    rm.add_argument("--runs-dir")
+
     args = parser.parse_args(argv)
-    runs = Runs(Path(args.home))
+    runs = Runs(args.home)
     try:
         if args.action == "new":
-            result = runs.new(args.experiment, args.target, args.fetch, args.refetch, args.auth, args.timeout, prompt=args.prompt, agents=args.agents)
+            result = runs.new(
+                args.experiment,
+                args.target,
+                runs_dir=args.runs_dir,
+                prompt=args.prompt,
+                files=args.file,
+                env_file=args.env_file,
+                attach=args.attach,
+                timeout=args.timeout,
+            )
             print(json.dumps({key: result[key] for key in ("run_id", "run_dir", "status")}, indent=2))
         elif args.action == "ls":
-            records = [runs.inspect(record["run_id"]) for record in runs.records()]
-            if not args.all:
-                records = [record for record in records if record["status"] == "running"]
-            records.sort(key=lambda record: record.get("created_at", ""), reverse=True)
+            records = runs.list(all=args.all, runs_dir=args.runs_dir)
             if args.json:
-                for record in records:
-                    record["last_started_at"] = next(
-                        (event["at"] for event in reversed(record.get("events", []))
-                         if event["event"] in ("started", "resumed")), None)
                 print(json.dumps(records, indent=2, ensure_ascii=False))
             else:
                 print_runs(records)
+        elif args.action == "inspect":
+            print(json.dumps(runs.inspect(args.run_id), indent=2, ensure_ascii=False))
         elif args.action == "attach":
-            record = runs.inspect(args.run_id)
-            if record["status"] != "running":
-                raise Error("Run is not running; use resume first")
-            return subprocess.call(["docker", "exec", "-it", record["container"], ENTRY, "attach"])
+            runs.attach(args.run_id)
         elif args.action in ("stop", "down"):
-            result = runs.stop(args.run_id, args.action == "down")
+            result = getattr(runs, args.action)(args.run_id)
             print(f"{result['run_id']}\t{result['status']}")
         elif args.action == "resume":
-            print(json.dumps(runs.resume(args.run_id, args.timeout), indent=2, ensure_ascii=False))
-        elif args.action == "export":
-            print(runs.export(args.run_id, args.output))
+            result = runs.resume(
+                args.run_id,
+                env_file=args.env_file,
+                attach=args.attach,
+                timeout=args.timeout,
+            )
+            print(json.dumps({key: result[key] for key in ("run_id", "run_dir", "status")}, indent=2))
         else:
-            print(json.dumps(runs.inspect(args.run_id), indent=2, ensure_ascii=False))
+            for run_id in runs.rm(args.run_ids, args.runs_dir):
+                print(run_id)
         return 0
     except (Error, OSError, ValueError, KeyError) as exc:
         print(f"error: {exc}", file=sys.stderr)
