@@ -19,8 +19,7 @@ FIELDS = (
     "setup_script",
     "env",
     "secrets",
-    "runtime",
-    "extra_hosts",
+    "docker_args",
 )
 RESERVED_TARGETS = ("/workspace/target", "/workspace/artifacts", "/vh")
 DEFAULT_ENV_FILE = "~/.vulnharness/.env"
@@ -52,8 +51,7 @@ class Experiment:
     setup_script: Path | None
     env: dict
     secrets: tuple[str, ...]
-    runtime: str | None
-    extra_hosts: tuple[str, ...]
+    docker_args: tuple[str, ...]
 
 
 def load(path, prompt=None, files=()):
@@ -133,11 +131,7 @@ def load(path, prompt=None, files=()):
     for index, mapping in enumerate(secrets):
         _secret_names(mapping, f"secrets[{index}]")
 
-    runtime = None
-    if "runtime" in data:
-        runtime = _text(data["runtime"], "runtime")
-
-    extra_hosts = _extra_hosts(data.get("extra_hosts"))
+    docker_args = _docker_args(data.get("docker_args", []))
 
     _check_conflicts([entry.target for entry in entries], [mount.target for mount in mounts])
     return Experiment(
@@ -151,8 +145,7 @@ def load(path, prompt=None, files=()):
         setup_script=setup_script,
         env=env,
         secrets=secrets,
-        runtime=runtime,
-        extra_hosts=extra_hosts,
+        docker_args=docker_args,
     )
 
 
@@ -195,10 +188,8 @@ def freeze(experiment, directory):
         frozen["env"] = experiment.env
     if experiment.secrets:
         frozen["secrets"] = list(experiment.secrets)
-    if experiment.runtime is not None:
-        frozen["runtime"] = experiment.runtime
-    if experiment.extra_hosts:
-        frozen["extra_hosts"] = list(experiment.extra_hosts)
+    if experiment.docker_args:
+        frozen["docker_args"] = list(experiment.docker_args)
     write(directory / "experiment.json", frozen)
     return frozen
 
@@ -334,23 +325,25 @@ def _secret_names(mapping, field):
     return destination, source
 
 
-def _extra_hosts(value):
-    if value is None:
-        return ()
-    hosts = []
-    if isinstance(value, dict):
-        for host, address in value.items():
-            if not isinstance(host, str) or not isinstance(address, str):
-                raise Error("extra_hosts object values must be strings")
-            hosts.append(f"{host}:{address}")
-    elif isinstance(value, list):
-        for item in value:
-            if not isinstance(item, str) or ":" not in item or item.startswith(":"):
-                raise Error(f"extra_hosts entries must be 'host:address' strings: {item!r}")
-            hosts.append(item)
-    else:
-        raise Error("extra_hosts must be an object or a list")
-    return tuple(hosts)
+def _docker_args(value):
+    args = tuple(
+        _text(arg, f"docker_args[{index}]")
+        for index, arg in enumerate(_list(value, "docker_args"))
+    )
+    for index, arg in enumerate(args):
+        flag = arg.partition("=")[0]
+        if flag in ("--name", "--entrypoint", "--rm"):
+            raise Error(f"docker_args[{index}]: {flag} is reserved by VulnHarness")
+
+        label_flag = re.fullmatch(r"(?:--label(?==|$)|-[iPtq]*l)(.*)", arg)
+        if not label_flag:
+            continue
+        label = label_flag[1].removeprefix("=")
+        if not label_flag[1] and index + 1 < len(args):
+            label = args[index + 1]
+        if label.partition("=")[0] == "io.vulnharness.run":
+            raise Error(f"docker_args[{index}]: label io.vulnharness.run is reserved by VulnHarness")
+    return args
 
 
 def _check_conflicts(files, mounts):

@@ -26,16 +26,17 @@ class ConfigTest(unittest.TestCase):
             setup_script="./setup.sh",
             env={"TZ": "Asia/Shanghai"},
             secrets=["OPENAI_API_KEY"],
-            runtime="sysbox-runc",
-            extra_hosts={"host.docker.internal": "host-gateway"},
+            docker_args=["--runtime=sysbox-runc", "--add-host", "host.docker.internal:host-gateway"],
         )
         loaded = config.load(path)
         self.assertEqual(loaded.prompt_file, self.directory / "prompt.md")
         self.assertEqual(loaded.config, self.directory / "pi")
         self.assertEqual(loaded.files[0].source, self.directory / "AGENTS.md")
         self.assertEqual(loaded.mounts[0].read_only, True)
-        self.assertEqual(loaded.runtime, "sysbox-runc")
-        self.assertEqual(loaded.extra_hosts, ("host.docker.internal:host-gateway",))
+        self.assertEqual(
+            loaded.docker_args,
+            ("--runtime=sysbox-runc", "--add-host", "host.docker.internal:host-gateway"),
+        )
 
     def test_snapshot_without_config_has_no_native_directory(self):
         snapshot = self.directory / "run" / "input"

@@ -66,9 +66,11 @@ VulnHarness 在 `images/` 目录中维护基础镜像与 4 个 Harness 镜像。
 
 ```json
 {
-  "runtime": "sysbox-runc"
+  "docker_args": ["--runtime=sysbox-runc"]
 }
 ```
+
+其他 Docker 参数（如 `--add-host=host.docker.internal:host-gateway`、`--shm-size=2g` 或 `"-p", "127.0.0.1::6080"`）也可写入 [`docker_args`](configuration.md#docker_args)。映射后的宿主机端口可用 `vulnharness inspect <run-id>` 查看。
 
 建议在需要环境任务指令中约定将环境复现文件（如 `Dockerfile`、`docker-compose.yaml`）保存在 `/workspace/artifacts`，以便在 `down` 删除容器后仍能快速重建环境并节省存储空间。
 

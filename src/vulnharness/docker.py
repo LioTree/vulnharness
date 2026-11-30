@@ -57,10 +57,7 @@ class Docker:
             args += ["--mount", value + (",readonly" if read_only else "")]
         for key, value in spec.get("env", {}).items():
             args += ["--env", f"{key}={value}"]
-        for host in spec.get("extra_hosts", []):
-            args += ["--add-host", host]
-        if spec.get("runtime"):
-            args += ["--runtime", spec["runtime"]]
+        args += spec.get("docker_args", [])
         args.append(record["image_id"])
         execute(args)
 

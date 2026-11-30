@@ -23,10 +23,13 @@
   "secrets": [
     "OPENAI_API_KEY"
   ],
-  "runtime": "sysbox-runc",
-  "extra_hosts": {
-    "host.docker.internal": "host-gateway"
-  }
+  "docker_args": [
+    "--runtime=sysbox-runc",
+    "--add-host=host.docker.internal:host-gateway",
+    "--shm-size=2g",
+    "-p",
+    "127.0.0.1::6080"
+  ]
 }
 ```
 
@@ -42,8 +45,7 @@
 | `setup_script` | 否 | 新容器首次启动 Harness 前执行的准备脚本。 |
 | `env` | 否 | 注入容器的非敏感环境变量（键值对，值均为字符串）。 |
 | `secrets` | 否 | 从 `.env` 凭据文件解析并注入容器的敏感环境变量列表。 |
-| `runtime` | 否 | 指定 Docker 运行时（如 `sysbox-runc` 用于嵌套容器）；省略时用默认运行时。 |
-| `extra_hosts` | 否 | 写入容器 `/etc/hosts`，支持对象格式或 `["host:ip"]` 数组。 |
+| `docker_args` | 否 | 追加给 `docker create` 的参数，每个参数为一个非空字符串。 |
 
 ## 四类输入怎么选
 
@@ -91,6 +93,12 @@
 - 工作目录为 `/workspace`，可读取已放入的 `files`、`config` 以及 `env` 中的变量。
 - 脚本非零退出会中止启动，保留容器和标准输出/错误日志供排障。
 - 脚本在独立子 shell 中执行；需提供给 Harness 进程的环境变量请写在 `env` 或 `secrets` 中。
+
+### `docker_args`
+
+参数按数组顺序传给 Docker；例如 `["-p", "127.0.0.1::6080"]` 将容器的 6080 端口映射到宿主机回环地址上的动态端口。用 `vulnharness inspect <run-id>` 查看 `container_state.ports`。`down` 后 `resume` 会复用冻结的参数，动态端口可能变化。
+
+挂载、环境变量与密钥仍分别使用 `mounts`、`env` 和 `secrets`。VulnHarness 保留 `--name`、`--entrypoint`、`--rm` 和 `io.vulnharness.run` 标签。
 
 ## 路径解析、覆盖与冲突校验
 

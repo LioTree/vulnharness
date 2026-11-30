@@ -119,6 +119,7 @@ class Runs:
             "running": container["State"]["Running"],
             "started_at": container["State"].get("StartedAt"),
             "exit_code": container["State"].get("ExitCode"),
+            "ports": _published_ports(container),
         }
         info["output"] = {"status": status or None, "session": self._session(run_dir)}
         return info
@@ -309,6 +310,21 @@ class Runs:
 
     def _event(self, record, action, **extra):
         record["events"].append({"at": now(), "event": action, **extra})
+
+
+def _published_ports(container):
+    ports = (container.get("NetworkSettings") or {}).get("Ports") or {}
+    result = {}
+    for port, bindings in ports.items():
+        addresses = []
+        for binding in bindings or []:
+            ip, host_port = binding["HostIp"], binding["HostPort"]
+            if host_port:
+                ip = f"[{ip}]" if ":" in ip else ip
+                addresses.append(f"{ip}:{host_port}")
+        if addresses:
+            result[port] = addresses
+    return result
 
 
 def duration_since(timestamp, current):
