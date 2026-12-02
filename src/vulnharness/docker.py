@@ -10,7 +10,6 @@ from pathlib import Path
 from .util import Error, execute, read
 
 ENTRY = "/usr/local/bin/vulnharness-entry"
-DETACH_KEYS = "ctrl-],d"
 
 
 class Docker:
@@ -101,12 +100,12 @@ class Docker:
                 saved = termios.tcgetattr(sys.stdin.fileno())
             except termios.error:
                 saved = None
+        command = ["docker", "exec", "-i"]
+        if sys.stdin.isatty():
+            command.append("-t")
+        command += [name, ENTRY, "attach"]
         try:
-            result = subprocess.run(
-                ["docker", "attach", "--sig-proxy=false", f"--detach-keys={DETACH_KEYS}", name],
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            result = subprocess.run(command)
         finally:
             if saved is not None:
                 try:
@@ -122,7 +121,6 @@ class Docker:
                 "\x1b]7501;state=clear\x1b\\"
             )
             sys.stdout.flush()
-        detached = result.returncode == 1 and "read escape sequence" in (result.stderr or "")
-        if not detached and result.returncode:
-            raise Error(f"Cannot attach to {name} ({result.returncode}): {result.stderr.strip()}")
+        if result.returncode:
+            raise Error(f"Cannot attach to {name} ({result.returncode})")
         return result.returncode

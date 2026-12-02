@@ -56,7 +56,7 @@ def main(argv=None):
 
     for name, help_text in (
         ("inspect", "Show run metadata and container state"),
-        ("attach", "Attach to the run terminal (detach with Ctrl-] d)"),
+        ("attach", "Attach to the run terminal (detach with Ctrl-\\)"),
         ("stop", "Stop the container but keep it for resume"),
         ("down", "Remove the container and keep inputs and outputs"),
     ):

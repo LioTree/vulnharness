@@ -1,4 +1,7 @@
+import contextlib
 import importlib.util
+import io
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +13,42 @@ source = Path(__file__).resolve().parents[1] / "images" / "runtime" / "entry.py"
 spec = importlib.util.spec_from_file_location("runtime_entry", source)
 entry = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(entry)
+
+
+class AttachTest(unittest.TestCase):
+    def test_missing_session_does_not_create_one(self):
+        missing = subprocess.CompletedProcess(["zmx", "get", entry.SESSION], 1)
+        stderr = io.StringIO()
+        with mock.patch.object(entry.subprocess, "run", return_value=missing) as run, \
+             mock.patch.object(entry.os, "execvp") as execvp, \
+             contextlib.redirect_stderr(stderr):
+            code = entry.attach()
+        self.assertEqual(code, 1)
+        self.assertEqual(run.call_args.args[0], ["zmx", "get", entry.SESSION])
+        execvp.assert_not_called()
+        self.assertIn("is not running", stderr.getvalue())
+
+    def test_existing_session_is_attached(self):
+        existing = subprocess.CompletedProcess(["zmx", "get", entry.SESSION], 0)
+        with mock.patch.object(entry.subprocess, "run", return_value=existing) as run, \
+             mock.patch.object(entry.os, "execvp") as execvp:
+            entry.attach()
+        self.assertEqual(run.call_args.args[0], ["zmx", "get", entry.SESSION])
+        execvp.assert_called_once_with("zmx", ["zmx", "attach", entry.SESSION])
+
+    def test_start_accepts_none_session_for_drivers_without_preassigned_id(self):
+        client = mock.Mock()
+        client.poll.return_value = 0
+        with mock.patch.object(entry.pty, "openpty", return_value=(10, 11)), \
+             mock.patch.object(entry.fcntl, "ioctl"), \
+             mock.patch.object(entry.os, "close"), \
+             mock.patch.object(entry.os, "set_blocking"), \
+             mock.patch.object(entry, "session_exists", return_value=True), \
+             mock.patch.object(entry.subprocess, "Popen", return_value=client) as popen:
+            entry.start(None, False)
+        argv = popen.call_args.args[0]
+        self.assertTrue(all(isinstance(arg, str) for arg in argv))
+        self.assertEqual(argv[-3:], ["run", "", "new"])
 
 
 class MaterializeTest(unittest.TestCase):

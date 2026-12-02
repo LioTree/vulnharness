@@ -95,7 +95,7 @@ vulnharness new --experiment ./experiment.json --target ./target \
 vulnharness attach <run-id>
 ```
 
-按 `Ctrl-]` 再按 `d` 断开终端，容器与 Agent 继续在后台运行。运行结束后，直接在工作区的 `./runs/audit-01/<run>/` 下就能对比每场结果：
+按 `Ctrl-\` 断开终端，容器与 Agent 继续在后台运行。运行结束后，直接在工作区的 `./runs/audit-01/<run>/` 下就能对比每场结果：
 
 - `input/`：本次实际使用的冻结配置、提示词与文件快照；
 - `output/artifacts/`：容器内 `/workspace/artifacts` 保存的产出物；
@@ -108,7 +108,7 @@ vulnharness attach <run-id>
 | `vulnharness new` | 冻结输入并创建运行；支持 `--runs-dir`、`--prompt`、`--file`、`--env-file`、`--attach`。 |
 | `vulnharness ls` | 列出正在运行的任务；支持 `-a/--all`、`--runs-dir <dir>`、`--json`，按创建时间倒序。 |
 | `vulnharness inspect <run-id>` | 查看运行元数据、目录路径与容器状态。 |
-| `vulnharness attach <run-id>` | 接入运行中的容器终端（`Ctrl-] d` 断开）。 |
+| `vulnharness attach <run-id>` | 接入运行中的容器终端（`Ctrl-\` 断开）。 |
 | `vulnharness stop <run-id>` | 停止并保留容器及容器内可写工作文件，可无损 `resume`。 |
 | `vulnharness down <run-id>` | 停止并删除容器，保留 `input/`、`output/artifacts/` 与 `output/trajectory/`。 |
 | `vulnharness resume <run-id>` | 恢复容器并续接原会话；容器已 `down` 时自动重建容器、重铺初始文件并续接原会话。 |

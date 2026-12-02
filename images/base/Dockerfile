@@ -1,11 +1,13 @@
 FROM ubuntu:24.04
 
 ARG NODE_VERSION=24.11.1
+ARG ZMX_VERSION=1.0.2
 
 ENV DEBIAN_FRONTEND=noninteractive \
     LANG=C.UTF-8 \
     TERM=xterm-256color \
-    PYTHONPATH=/opt/vulnharness
+    PYTHONPATH=/opt/vulnharness \
+    ZMX_DIR=/run/vulnharness/zmx
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -25,6 +27,19 @@ RUN arch=$(dpkg --print-architecture) \
     && curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-${node_arch}.tar.xz" -o /tmp/node.tar.xz \
     && tar -xJf /tmp/node.tar.xz -C /usr/local --strip-components=1 \
     && rm /tmp/node.tar.xz
+
+RUN arch=$(dpkg --print-architecture) \
+    && case "$arch" in \
+        amd64) zmx_arch=x86_64; zmx_sha256=2b749b04da1f09a60d08b296b0cb530408f45673bd1e26d6c004b7d96d36f4dd ;; \
+        arm64) zmx_arch=aarch64; zmx_sha256=630c47a1ff93112df5a323e4cee8bfe9abaec0d16501f7f160c33093b914ee7c ;; \
+        *) echo "unsupported architecture: $arch" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://github.com/neurosnap/zmx/releases/download/v${ZMX_VERSION}/zmx-${ZMX_VERSION}-linux-${zmx_arch}.tar.gz" -o /tmp/zmx.tar.gz \
+    && echo "${zmx_sha256}  /tmp/zmx.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/zmx.tar.gz -C /usr/local/bin zmx \
+    && rm /tmp/zmx.tar.gz \
+    && chmod 0755 /usr/local/bin/zmx \
+    && zmx version | grep -F "${ZMX_VERSION}"
 
 RUN mkdir -p /workspace/artifacts /workspace/target /opt/vulnharness
 

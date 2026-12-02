@@ -1,2 +1,5 @@
 #!/bin/sh
+if [ "$1" = attach ]; then
+    exec python3 /opt/vulnharness/runtime/entry.py attach
+fi
 exec tini -- python3 /opt/vulnharness/runtime/entry.py "$@"
