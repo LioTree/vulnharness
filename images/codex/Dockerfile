@@ -1,8 +1,10 @@
 ARG BASE_IMAGE=vulnharness-base:0.2.0
 FROM ${BASE_IMAGE}
 
-ARG CODEX_VERSION=0.170.0
-RUN npm install -g @openai/codex@${CODEX_VERSION} \
+ARG CODEX_VERSION
+RUN test -n "${CODEX_VERSION}" -a "${CODEX_VERSION}" != "latest" \
+    || { echo "CODEX_VERSION build-arg is required and cannot be 'latest' (e.g. --build-arg CODEX_VERSION=0.170.0)" >&2; exit 1; } \
+    && npm install -g @openai/codex@${CODEX_VERSION} \
     && test "$(codex --version)" = "codex-cli ${CODEX_VERSION}"
 
 COPY images/runtime /opt/vulnharness/runtime

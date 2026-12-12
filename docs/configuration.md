@@ -6,7 +6,7 @@
 
 ```json
 {
-  "image": "vulnharness-codex:0.2.0",
+  "image": "vulnharness-codex:0.177.3-vh0.2.0",
   "prompt_file": "./prompt.md",
   "config": "./codex/config.toml",
   "files": [
@@ -37,7 +37,7 @@
 
 | 字段 | 必填 | 说明 |
 | --- | --- | --- |
-| `image` | 是 | Harness 镜像名与明确 tag（如 `vulnharness-pi:0.2.0`）。 |
+| `image` | 是 | Harness 镜像名与明确 tag（如 `vulnharness-pi:1.10.0-vh0.2.0`）。 |
 | `prompt_file` | 条件必填 | 首条任务提示词文件；与 `new --prompt` 至少提供一项。 |
 | `config` | 否 | Harness 配置文件或配置目录路径。 |
 | `files` | 否 | 冻结并在新容器内铺设为可写副本的文件或目录列表。 |

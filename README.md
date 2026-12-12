@@ -18,12 +18,12 @@ source .venv/bin/activate
 pip install -e .
 ```
 
-构建基础镜像与所需 Harness 镜像（全部镜像见[镜像说明](docs/images.md)）：
+构建基础镜像与所需 Harness 镜像（全部镜像与版本说明见[镜像说明](docs/images.md)）：
 
 ```sh
 make base
-make pi
-make codex
+make pi PI_VERSION=1.10.0
+make codex CODEX_VERSION=0.177.3
 ```
 
 ## 快速开始
@@ -64,7 +64,7 @@ OPENAI_API_KEY=sk-...
 
 ```json
 {
-  "image": "vulnharness-pi:0.2.0",
+  "image": "vulnharness-pi:1.10.0-vh0.2.0",
   "prompt_file": "./prompt.md",
   "config": "./pi",
   "files": [

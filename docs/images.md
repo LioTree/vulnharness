@@ -1,16 +1,18 @@
 # 镜像说明
 
-VulnHarness 在 `images/` 目录中维护基础镜像与 4 个 Harness 镜像。每个镜像锁定特定版本的 Harness 与运行依赖，负责挂载配置、固定轨迹输出路径以及管理会话新建与恢复。
+VulnHarness 在 `images/` 目录中维护基础镜像与 4 个 Harness 镜像。`vulnharness-base` 使用 VulnHarness 底座版本（如 `0.2.0`）；各 Harness 镜像在构建时**必须显式指定对应的 Harness 版本**（不支持留空或 `latest`），默认生成 `<harness_ver>-vh<vh_ver>` 格式的 tag（如 `vulnharness-codex:0.177.3-vh0.2.0`），便于多版本并存对照与实验溯源。
 
 ## 镜像列表
 
-| 镜像 | 构建命令 | `config` 接收内容 | 轨迹目录 |
-| --- | --- | --- | --- |
-| `vulnharness-base` | `make base` | — | 公共底座（Ubuntu 24.04、Python、Git、Docker CLI/Daemon） |
-| `vulnharness-pi` | `make pi` | Pi 配置目录或文件（`settings.json`、`models.json` 等） | `output/trajectory/pi/` |
-| `vulnharness-opencode` | `make opencode` | `opencode.json`（支持 JSONC）或配置目录 | `output/trajectory/opencode/` |
-| `vulnharness-codex` | `make codex` | `config.toml` 或配置目录 | `output/trajectory/codex/` |
-| `vulnharness-grok` | `make grok` | `config.toml` 或配置目录 | `output/trajectory/grok/` |
+| 镜像 | 构建命令 | 查询上游版本 | `config` 接收内容 | 轨迹目录 |
+| --- | --- | --- | --- | --- |
+| `vulnharness-base` | `make base` | — | — | 公共底座（Ubuntu 24.04、Python、Git、Docker CLI/Daemon） |
+| `vulnharness-pi` | `make pi PI_VERSION=<ver>` | `npm view @earendil-works/pi-coding-agent version` | Pi 配置目录或文件（`settings.json`、`models.json` 等） | `output/trajectory/pi/` |
+| `vulnharness-opencode` | `make opencode OPENCODE_VERSION=<ver>` | `npm view @opencode/cli version` | `opencode.json`（支持 JSONC）或配置目录 | `output/trajectory/opencode/` |
+| `vulnharness-codex` | `make codex CODEX_VERSION=<ver>` | `npm view @openai/codex version` | `config.toml` 或配置目录 | `output/trajectory/codex/` |
+| `vulnharness-grok` | `make grok GROK_VERSION=<ver>` | `curl -fsSL https://x.ai/cli/stable` | `config.toml` 或配置目录 | `output/trajectory/grok/` |
+
+- 构建全部镜像：`make all PI_VERSION=<ver> OPENCODE_VERSION=<ver> CODEX_VERSION=<ver> GROK_VERSION=<ver>`，可通过 `BUILD_ARGS` 追加额外的 `docker build` 参数（如 `BUILD_ARGS="--no-cache"`）。
 
 ## 各镜像使用说明
 
