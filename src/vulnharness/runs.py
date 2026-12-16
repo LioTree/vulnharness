@@ -21,14 +21,15 @@ class Runs:
         self.private_root = self.home / "private"
         self.index_path = self.home / "index.json"
 
-    def new(self, experiment_path, target, runs_dir=None, prompt=None, files=(), env_file=None, attach=False, timeout=600):
+    def new(self, experiment_path, target=None, runs_dir=None, prompt=None, files=(), env_file=None, attach=False, timeout=600):
         experiment = config.load(experiment_path, prompt=prompt, files=files)
-        target_path = Path(target).expanduser().resolve()
-        if not target_path.is_dir():
-            raise Error(f"Target is not a directory: {target_path}")
         base = Path(runs_dir).expanduser().resolve() if runs_dir else experiment.directory / "runs"
-        if _inside(base, target_path):
-            raise Error(f"Run directory {base} is inside the target {target_path}")
+        if target is not None:
+            target = Path(target).expanduser().resolve()
+            if not target.is_dir():
+                raise Error(f"Target is not a directory: {target}")
+            if _inside(base, target):
+                raise Error(f"Run directory {base} is inside the target {target}")
         secrets = config.resolve_secrets(experiment.secrets, env_file)
 
         created = not base.exists()
@@ -55,7 +56,7 @@ class Runs:
                 "image": experiment.image,
                 "image_id": None,
                 "experiment_dir": str(experiment.directory),
-                "target": str(target_path),
+                "target": str(target) if target is not None else None,
                 "container": f"vulnharness-{run_id}",
                 "created_at": now(),
                 "error": None,

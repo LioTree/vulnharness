@@ -41,7 +41,7 @@ def main(argv=None):
 
     new = sub.add_parser("new", help="Freeze inputs and start a run")
     new.add_argument("--experiment", required=True)
-    new.add_argument("--target", required=True)
+    new.add_argument("--target", help="Mount a host directory read-only at /workspace/target (default: writable container directory)")
     new.add_argument("--runs-dir")
     new.add_argument("--prompt", help="Initial prompt file (overrides prompt_file)")
     new.add_argument("--file", action="append", default=[], metavar="SOURCE:TARGET")

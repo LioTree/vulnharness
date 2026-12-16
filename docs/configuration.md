@@ -49,6 +49,10 @@
 
 ## 四类输入怎么选
 
+`--target` 和 `mounts` 让多个 Run 共享宿主机上的任务材料，例如源码、文档或数据集。Run 只记录挂载信息。如果这些材料后来被修改或删除，就无法从 Run 中找回当时的内容。
+
+要在重建容器时获取实验当时的材料，可以用 `setup_script` 按固定版本下载，替代相应的挂载。每个 Run 都会保存当时的脚本，无需重复存储整份材料。如果需要离线恢复，用 `files` 保存材料副本。
+
 | 字段 | 是否冻结快照 | 容器内可写 | 典型用途 |
 | --- | --- | --- | --- |
 | `config` | 是（`input/native/`） | 是（由镜像复制到配置目录） | Harness 配置文件或目录（密钥通过 `secrets` 注入，不要写明文）。 |
@@ -93,6 +97,25 @@
 - 工作目录为 `/workspace`，可读取已放入的 `files`、`config` 以及 `env` 中的变量。
 - 脚本非零退出会中止启动，保留容器和标准输出/错误日志供排障。
 - 脚本在独立子 shell 中执行；需提供给 Harness 进程的环境变量请写在 `env` 或 `secrets` 中。
+
+若要由脚本准备任务材料，在 `experiment.json` 中设置 `"setup_script": "./setup.sh"`，启动时省略 `--target`：
+
+```sh
+vulnharness new --experiment ./experiment.json
+```
+
+此时 `/workspace/target` 是容器内的可写目录。例如，在实验的 `env` 中将 `SOURCE_URL` 设为固定版本的归档地址，将 `SOURCE_SHA256` 设为该版本的校验值。以下 `setup.sh` 校验下载内容后再解压：
+
+```bash
+set -eu
+curl -fsSL "$SOURCE_URL" -o /tmp/source.tar.gz
+printf '%s  %s\n' "$SOURCE_SHA256" /tmp/source.tar.gz | sha256sum -c -
+tar -xzf /tmp/source.tar.gz -C /workspace/target
+```
+
+`stop` 后恢复会保留目标目录的内容。`down` 后恢复会重跑已保存的脚本，因此示例中的归档仍需可下载。
+
+指定 `--target` 时，脚本和 Harness 看到的是同一个只读挂载的宿主机目录。
 
 ### `docker_args`
 

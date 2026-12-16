@@ -35,12 +35,13 @@ class Docker:
     def create(self, record, run_dir, private_dir, spec):
         run_dir = Path(run_dir)
         mounts = [
-            (record["target"], "/workspace/target", True),
             (run_dir / "output" / "artifacts", "/workspace/artifacts", False),
             (run_dir / "input", "/vh/input", True),
             (run_dir / "output", "/vh/output", False),
             (private_dir, "/vh/private", True),
         ]
+        if record["target"] is not None:
+            mounts.append((record["target"], "/workspace/target", True))
         mounts += [(mount["source"], mount["target"], mount["read_only"]) for mount in spec.get("mounts", [])]
         args = [
             "docker", "create",

@@ -81,6 +81,6 @@ VulnHarness 在 `images/` 目录中维护基础镜像与 4 个 Harness 镜像。
 你可以基于 `vulnharness-base` 封装任意 Coding Agent，只需遵守以下容器契约即可直接被 Core 调度：
 
 1. 提供入口命令 `vulnharness-entry`，在首次初始化容器时依次物化 `/vh/input/files/`、`/vh/input/native/` 并执行 `/vh/input/setup.sh`（若存在），再启动前台交互式 TUI；初始化失败直接非零退出，就绪后 TUI 退出时复位终端并退回交互式 `bash`。
-2. 保持 `/workspace/target` 为只读任务材料、`/workspace/artifacts` 为持久化产物目录。
+2. 提供空的可写目录 `/workspace/target`。指定 `--target` 时，Core 在此只读挂载宿主机目录。`/workspace/artifacts` 为持久化产物目录。
 3. 从 `/vh/private` 读取注入的敏感环境变量与运行模式（新建或恢复），不将密钥写入可分享输出。
 4. 将原生轨迹、就绪状态（`status.json`）与会话标识（`session.json`）写入 `/vh/output`，并在进程退出时保证宿主机所有者对输出目录可读。

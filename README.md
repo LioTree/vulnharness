@@ -1,6 +1,6 @@
 # VulnHarness
 
-VulnHarness 是面向 Coding Agent 多变量并行实验的容器化运行工具。它让 Pi、OpenCode、Codex、Grok Build 等 Agent 在隔离容器中从同一份只读材料出发，使用各自的配置文件运行，并按场次自动归档输入快照、产物与完整会话轨迹。
+VulnHarness 是面向 Coding Agent 多变量并行实验的容器化运行工具。它让 Pi、OpenCode、Codex、Grok Build 等 Agent 在隔离容器中从同一份任务材料出发，使用各自的配置文件运行，并按场次自动归档输入快照、产物与完整会话轨迹。
 
 ## 为什么需要 VulnHarness
 
@@ -81,6 +81,8 @@ OPENAI_API_KEY=sk-...
 ```sh
 vulnharness new --experiment ./experiment.json --target ./target --runs-dir ./runs/audit-01
 ```
+
+`--target` 将本地目录只读挂载到 `/workspace/target`。省略时，该目录位于容器内，可由 [setup_script](docs/configuration.md#setup_script) 准备材料，也可以留空。
 
 接着只替换一个变量再启动对照组（例如更换一份 `AGENTS.md`，或换另一份使用 Codex 镜像的配置），指向同一个 `--runs-dir`：
 
